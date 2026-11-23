@@ -2,6 +2,70 @@
 
 Este documento registra as decisões de arquitetura, seus motivos e os limites aceitos. Uma decisão não implica que a funcionalidade já esteja concluída: o estado da implementação e as pendências são indicados abaixo.
 
+## Escopo da próxima entrega — 23/11/2026
+
+- **Decisão do usuário:** manter o projeto fixado em três brokers locais, com IDs estáveis e peers configurados estaticamente.
+- **Prioridades escolhidas:** persistir metadata para recuperar o catálogo após queda completa do cluster e enviar deltas aos clientes, com cursor padronizado que indique sua posição no histórico.
+- Execução em máquinas diferentes, outras topologias, NAT e descoberta dinâmica ficam fora desta etapa.
+- A recuperação implementada com `NewPersistentServer` pressupõe diretórios de dados preservados. Publicações UDP continuam sem persistência, confirmação ou retransmissão.
+- Persistência e deltas para clientes estão implementados nesta entrega. O estado do plano e a validação estão em [PROXIMOS_PASSOS_SERVIDOR.md](PROXIMOS_PASSOS_SERVIDOR.md).
+
+## Motivos e contratos da entrega de recuperação
+
+### Três brokers locais e configuração estática
+
+O escopo foi definido pelo usuário para concentrar o trabalho na recuperação do cluster e na sincronização dos clientes. Três processos locais permitem exercitar queda de um broker, dois sobreviventes, retorno do original e queda completa. Isso permite validar esses comportamentos sem acrescentar configuração de redes externas, NAT ou protocolo de entrada e saída de membros.
+
+Os IDs permanecem estáveis para reconhecer o broker original de cada tópico após reinícios. A execução local compartilha máquina e armazenamento físico: os testes demonstram recuperação de processos com dados preservados, sem prometer tolerância à perda da máquina ou dos discos. A quantidade de três brokers é a configuração do projeto; a API continua permitindo instâncias isoladas nos testes.
+
+### Persistir o catálogo antes de ampliar as garantias de entrega
+
+A recuperação anterior dependia de um sobrevivente conservar o diretório em memória. A persistência elimina essa dependência para o reinício dos três processos. Guardamos `LogicalID`, nome, proprietário, broker original, hospedagens locais e tombstones, porque são os fatos necessários para reconstruir os tópicos e preservar suas exclusões.
+
+Sockets e inscrições pertencem à execução anterior; gravá-los não recriaria conexões válidas. Os clientes vivos restabelecem suas sessões e inscrições. Endereços e disponibilidade são calculados na nova execução para evitar anunciar como atual uma rota antiga salva em disco. As publicações continuam UDP sem persistência: recuperar o catálogo é um objetivo separado de recuperar mensagens já enviadas.
+
+### Checkpoint JSON por broker e confirmação após gravação
+
+**Escolha da implementação:** um checkpoint versionado `catalog.json` por diretório, usando a biblioteca padrão. Para três brokers locais, essa solução permite inspecionar o estado e recuperar uma base completa sem implementar replay de journal em disco ou introduzir um banco. O custo aceito é regravar o catálogo a cada mudança durável; se o volume crescer, um journal ou banco poderá substituir esse mecanismo.
+
+A gravação escreve um arquivo temporário no mesmo diretório, sincroniza o arquivo, faz rename e sincroniza o diretório. Isso evita instalar um checkpoint parcialmente escrito como catálogo válido. Diretórios têm bloqueio exclusivo de processo para impedir duas instâncias de sobrescrever a mesma base. Versão, identidade e relações básicas dos registros são verificadas no carregamento; estado inválido causa erro e permanece disponível para inspeção.
+
+Criações, exclusões e mudanças de hospedagem são gravadas antes de alterar o estado visível e confirmar sucesso. Fatos recebidos por RPC também são gravados antes de avançar o cursor aplicado. Motivo: um peer não deve anunciar como recebido um fato que perderia no reinício. O offset confirmado de um fragmento representa apenas progresso de transferência; a revisão só avança após o lote completo e sua gravação.
+
+Uma confirmação local não implica gravação nos outros dois brokers: a replicação continua eventual. Após falha de gravação, novas mutações duráveis são bloqueadas até reabrir o catálogo, pois um erro depois do rename pode deixar o resultado da operação incerto. Uma resposta de erro não prova que a operação esteja ausente no disco; a recuperação determina o último checkpoint instalado.
+
+### Cursor com origem, geração e revisão
+
+**Decisão de escopo:** o cliente precisa saber onde está no histórico, em vez de comparar apenas o hash de uma tabela. **Escolha da implementação:** RPC e clientes compartilham o tipo `MetadataCursor`, com `Origin`, `Generation` e `Revision`.
+
+A origem impede comparar sequências de brokers diferentes. A geração impede reutilizar a mesma revisão numérica depois que o histórico foi reconstruído. A revisão identifica uma posição aplicada integralmente; o offset da página só identifica bytes dentro de uma transferência. O hash continua verificando conteúdo, mas não permite pedir as alterações posteriores a uma posição.
+
+Os dois transportes mantêm históricos distintos. O RPC registra fatos de uma origem; o journal dos clientes registra mudanças observadas na tabela de rotas combinada, incluindo endereços e disponibilidade. Compartilhar a semântica do cursor evita regras diferentes de retomada, sem tratar o journal de um broker como um histórico global do cluster. Protobuf permanece no controle dos clientes e Gob permanece no RPC.
+
+O funcionamento de cada campo, exemplos de avanço e as regras de reconexão estão em [Funcionamento do cursor de metadata](PROTOCOLOS.md#funcionamento-do-cursor-de-metadata).
+
+### Nova geração após reinício e snapshot de recuperação
+
+O checkpoint conserva o catálogo, enquanto os journals permanecem limitados em memória. Cada nova instância inicia novas gerações para RPC e rotas. Motivo: manter o contador antigo sem manter seus eventos permitiria ao cliente solicitar alterações que já não existem. Esta versão prefere um snapshot após reinício ao custo de persistir e recuperar os journals.
+
+Durante a operação, o cliente recebe deltas posteriores ao cursor informado; o servidor reúne as alterações retidas até a revisão atual numa consulta. Sem mudanças, devolve um lote vazio no mesmo cursor. Origem diferente, geração diferente, revisão futura ou histórico expirado provocam um snapshot com sua revisão-base. Mudanças posteriores são recuperadas por deltas; se a base expirar, o próximo pedido recebe outro snapshot. A transferência já iniciada usa bytes imutáveis.
+
+O journal de rotas retém, por padrão, até 4096 alterações observadas ou 4 MiB codificados, configuráveis em `Server.RouteSync` antes de iniciar os serviços. Limitar retenção evita crescimento ilimitado; o snapshot permite recuperar clientes atrasados sem exigir que todo o histórico seja preservado.
+
+### Uma origem ativa e aplicação completa dos lotes
+
+O cliente mantém uma origem ativa para metadata, preferindo continuar nela enquanto acessível. As outras sessões atendem controle, publicação e inscrições, mas notificações dessas sessões e de conexões substituídas não podem sobrescrever a tabela ativa. Motivo: duas visões locais podem ter revisões iguais e conteúdos diferentes. Uma troca de origem exige uma nova base para que os deltas sejam aplicados sobre a tabela correta.
+
+Consultas e notificações usam o mesmo `RouteBatch`. O cliente monta e valida todas as páginas antes de substituir a tabela e avançar o cursor. Isso impede expor metade de uma remoção ou transferência de tópico. Lotes já aplicados são ignorados; lacunas invalidam o cursor e provocam reconexão para obter uma base completa. `UPD_META` confirma o cursor aplicado e não recebe outra resposta. Cada payload TCP continua limitado a 256 bytes; o cliente limita a montagem de um lote a 64 MiB.
+
+O novo contrato de metadata substitui o pedido por hash e o ACK `[0]`. Cliente e servidor precisam ser atualizados juntos; esta entrega não negocia versões antigas desse protocolo.
+
+### Preservar tombstones e convergir após a carga local
+
+Tombstones são duráveis e permanecem retidos, porque um dos três brokers pode retornar com uma cópia antiga em disco. Expirar esses registros apenas por idade permitiria ressuscitar tópicos excluídos. A coleta segura fica para uma etapa posterior; o custo aceito é crescimento do diretório histórico de exclusões. Expirar eventos do journal não apaga tombstones.
+
+O construtor persistente retorna somente após carregar e validar seu catálogo local. Isso indica prontidão local, não uma visão atualizada dos três membros. `ClusterMetadata` expõe disponibilidade e sincronização dos peers; a convergência é validada após a troca de metadata e a reconciliação das hospedagens. O cluster continua priorizando disponibilidade sem quórum: uma cópia atrasada pode anunciar estado antigo antes de receber a exclusão, mas o tombstone prevalece após a convergência.
+
 ## Princípios e responsabilidades
 
 - O projeto é um middleware pub/sub: brokers mantêm tópicos e entregam publicações a seus inscritos; clientes consultam metadata para encontrar o broker responsável.
@@ -62,7 +126,7 @@ O cliente mantém uma rotina de recuperação que consulta metadata periodicamen
 - Cada bloco de deltas ou snapshot codificado tem no máximo 16 KiB, sem o envelope RPC. Eventos individuais maiores são fragmentados, sem truncar seus dados.
 - O snapshot corresponde a uma revisão fixa, é montado separadamente e instalado de forma atômica. Depois são buscados os deltas posteriores à revisão-base. Se esse histórico expirar, a recuperação reinicia com um snapshot mais recente.
 - Uma transferência de snapshot por peer; expiração após 60 segundos sem progresso. A última página é mantida até a expiração para permitir repetição de uma resposta perdida.
-- Tudo permanece em memória. Um sobrevivente conserva o diretório dos tópicos conhecidos e permite reconstruir o tópico no destino e no retorno do broker original. As conexões e inscrições são restabelecidas pelo cliente, não replicadas como sockets. Se todos os brokers perderem a memória, não há recuperação durável.
+- `NewPersistentServer` grava o catálogo e os fatos aprendidos dos peers em disco. `NewServer` mantém o modo somente em memória para testes e usos explícitos. Conexões e inscrições são restabelecidas pelo cliente; os journals e as réplicas RPC são reconstruídos após reinício.
 - O núcleo de metadata é separado do RPC. O adaptador TCP dos clientes já usa Protobuf e páginas de até 256 bytes; os deltas entre brokers usam Gob. Manter essa separação permite evoluir cada transporte sem duplicar a regra de responsabilidade dos tópicos.
 
 ## Roteamento de publicações
@@ -93,8 +157,8 @@ O cliente mantém uma rotina de recuperação que consulta metadata periodicamen
 
 - `ListenTCP` implementa sessões de controle com `IDENTIFY`, `REGISTER_UDP`, `ADD`, `DEL`, `SUB`, `UNSUB`, `PING` e `GET_META`. `UPD_META` comunica mudanças de rotas.
 - Os headers de controle e o prefixo são lidos com `io.ReadFull`; escritas são serializadas para não misturar respostas e notificações. O decoder completo permanece disponível para compatibilidade.
-- `GET_META` e `UPD_META` transportam `RouteTable` em páginas `RoutePage` do schema `message/routes.proto`. O codec Protobuf específico é implementado sem dependência de runtime externo e tem testes dos bytes do formato.
-- A versão da tabela é um hash do conteúdo ordenado. O cliente pode enviar a versão em `GET_META`; se nada mudou, o servidor responde `unchanged`, evitando reenviar a tabela inteira. `UPD_META` só envia uma tabela quando essa versão muda.
+- `GET_META` recebe um `MetadataCursor`; respostas e notificações `UPD_META` transportam `RouteBatch` fragmentado em `RoutePage`, conforme `message/routes.proto`. O codec Protobuf específico não exige runtime externo e possui testes dos bytes do formato.
+- A versão da tabela é um hash do conteúdo ordenado. A posição no histórico é indicada pelo cursor. `GET_META` retorna deltas, lote sem alterações ou snapshot de recuperação; `UPD_META` só envia uma atualização quando o cursor da sessão precisa avançar. O push começa após o primeiro `GET_META` da sessão.
 - A versão é um identificador de conteúdo, não uma revisão global ordenável nem prova de consenso. Uma visão pode ficar temporariamente desatualizada durante propagação ou partição.
 - O cliente conserva os IDs lógicos desejados, aprende endereços de outros brokers e recupera suas conexões automaticamente. Cada destino tem uma sessão TCP e um ID de cliente próprios; nenhum ID de cliente é reutilizado como identidade global.
 - Após reconectar: reconhecer o nome, obter o ID local, registrar a porta UDP e refazer as inscrições. Um cliente com tópicos em vários destinos mantém várias sessões.
@@ -103,19 +167,24 @@ O cliente mantém uma rotina de recuperação que consulta metadata periodicamen
 
 ### Estado implementado e validação
 
-Implementados: destino determinístico, tolerância a falhas breves, identidade lógica, diretório replicado, tombstones, recuperação da hospedagem, retorno automático, divulgação de rotas Protobuf, reconexão e restauração de inscrições no cliente. `Server.Run` inicia TCP, UDP e RPC e encerra o conjunto em caso de falha ou cancelamento; `Server.Close` fecha os listeners. O construtor também fecha os sockets UDP já abertos se a criação falhar.
+Implementados: persistência opcional por broker, restauração do catálogo e dos tombstones, deltas de rotas com cursor, aplicação completa no cliente, destino determinístico, tolerância a falhas breves, identidade lógica, diretório replicado, tombstones, recuperação da hospedagem, retorno automático, divulgação de rotas Protobuf, reconexão e restauração de inscrições no cliente. `Server.Run` inicia TCP, UDP e RPC e encerra o conjunto em caso de falha ou cancelamento; `Server.Close` fecha os listeners. O construtor também fecha os sockets UDP já abertos se a criação falhar.
 
 Os testes cobrem escolha independente da ordem, visões divergentes aceitas sem quórum, colisão de nomes, liberação sem exclusão, framing TCP, formato Protobuf e fluxo real com três brokers: publicação, queda, entrega pelo substituto, retorno com ID local remapeado e exclusão sem ressurreição posterior.
 
 ## Pendências remanescentes
 
-- Persistir o diretório e o estado necessário para recuperar uma queda de todos os brokers. A recuperação atual depende de pelo menos um sobrevivente ter conhecido o tópico antes da falha.
-- Definir compactação/coleta dos tombstones e do diretório conhecido. O histórico de eventos tem limite, mas esses registros de estado são mantidos em memória para evitar ressurreição após desconexões longas.
-- Evoluir metadata dos clientes para deltas por cursor. Atualmente os brokers usam deltas/snapshots; clientes recebem tabelas completas paginadas somente quando o conteúdo muda, com resposta condicional quando não muda.
-- Definir resolução de publicações e operações conflitantes entre partições, caso se deseje alguma garantia além da convergência eventual da rota. A arquitetura atual aceita donos simultâneos.
-- Definir persistência, confirmação ou retransmissão de publicações, caso se deseje entrega durável. O transporte UDP atual é best effort.
-- Tornar configuráveis os endereços TCP/UDP dos clientes, ainda limitados a `127.0.0.1` no construtor; RPC já permite endereço anunciado.
-- Definir descoberta dinâmica e alterações de membros em execução. A seleção atual pressupõe uma configuração estática de peers conhecida pelos participantes.
-- Tratar NAT/redes em que a porta UDP externa difere da registrada pela conexão TCP. O registro atual atende o caso de endereço diretamente acessível.
+Persistência e deltas desta etapa estão implementados. A validação inclui gravação com falha, processo interrompido sem `Close`, cursor com lacuna, expiração de histórico, paginação, queda completa de três brokers e clientes vivos durante a recuperação.
+
+### Trabalho posterior
+
+- Definir compactação/coleta segura dos tombstones e do diretório conhecido, considerando cópias antigas em disco. O histórico de eventos tem limite, mas os registros de estado continuam necessários para evitar ressurreição após desconexões longas.
+
+### Fora do escopo desta etapa
+
+- Execução em máquinas diferentes e configuração de endereços externos. TCP/UDP dos clientes permanecem limitados a `127.0.0.1` no construtor; RPC já permite endereço anunciado.
+- Descoberta dinâmica, alterações de membros em execução e outras topologias. Os três peers serão configurados estaticamente.
+- NAT/redes em que a porta UDP externa difere da registrada pela conexão TCP.
+- Persistência, confirmação ou retransmissão de publicações. O transporte UDP atual permanece best effort.
+- Garantias adicionais para publicações e operações conflitantes durante partições. A arquitetura atual aceita donos simultâneos.
 
 Não estão planejados relay de publicações entre brokers, migração de sockets TCP existentes nem consenso forte. Esses limites são escolhas de arquitetura, não funcionalidades que a implementação atual promete oferecer.
