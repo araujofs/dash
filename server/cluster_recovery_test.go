@@ -65,11 +65,15 @@ func TestPersistentThreeBrokerRecoveryWithLiveClients(t *testing.T) {
 	if err := nodes[2].AddTopic("payments", &Client{Name: "publisher"}); err != nil {
 		t.Fatal(err)
 	}
+	nodes[2].mu.RLock()
 	second := nodes[2].Topics["payments"].LogicalID
+	nodes[2].mu.RUnlock()
 	if err := nodes[2].AddTopic("deleted-while-home-offline", &Client{Name: "publisher"}); err != nil {
 		t.Fatal(err)
 	}
+	nodes[2].mu.RLock()
 	deleted := nodes[2].Topics["deleted-while-home-offline"].LogicalID
+	nodes[2].mu.RUnlock()
 	awaitRPC(t, func() bool {
 		for _, node := range nodes {
 			state, _ := node.metadata.Snapshot()
@@ -147,10 +151,16 @@ func TestPersistentThreeBrokerRecoveryWithLiveClients(t *testing.T) {
 				return false
 			}
 		}
+		// Agreement on an old backup route is not enough: the backup can
+		// already have released its hosting claim during return to home.
+		expected := make(map[string]message.TopicRoute)
+		for _, route := range nodes[0].RoutingTable().Routes {
+			expected[route.LogicalID] = route
+		}
 		for _, logical := range []string{key, second} {
 			a, err := publisher.Resolve(logical)
 			b, otherErr := subscriber.Resolve(logical)
-			if err != nil || otherErr != nil || a.BrokerID != b.BrokerID || !subscriber.SubscriptionReady(logical) {
+			if err != nil || otherErr != nil || a != expected[logical] || b != expected[logical] || !subscriber.SubscriptionReady(logical) {
 				return false
 			}
 		}

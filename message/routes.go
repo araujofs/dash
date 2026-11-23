@@ -94,7 +94,7 @@ func parseProto(data []byte, visit func(protoField) error) error {
 	for len(data) > 0 {
 		tag, n := binary.Uvarint(data)
 		if n <= 0 || tag>>3 == 0 {
-			return fmt.Errorf("campo protobuf inválido")
+			return fmt.Errorf("invalid Protobuf field")
 		}
 		data = data[n:]
 		f := protoField{number: tag >> 3, wire: tag & 7}
@@ -102,30 +102,30 @@ func parseProto(data []byte, visit func(protoField) error) error {
 		case 0:
 			v, n := binary.Uvarint(data)
 			if n <= 0 {
-				return fmt.Errorf("varint inválido")
+				return fmt.Errorf("invalid varint")
 			}
 			f.value = v
 			data = data[n:]
 		case 2:
 			size, n := binary.Uvarint(data)
 			if n <= 0 || size > uint64(len(data)-n) {
-				return fmt.Errorf("campo protobuf incompleto")
+				return fmt.Errorf("incomplete Protobuf field")
 			}
 			data = data[n:]
 			f.data = data[:int(size)]
 			data = data[int(size):]
 		case 1:
 			if len(data) < 8 {
-				return fmt.Errorf("campo fixo incompleto")
+				return fmt.Errorf("incomplete fixed-width field")
 			}
 			data = data[8:]
 		case 5:
 			if len(data) < 4 {
-				return fmt.Errorf("campo fixo incompleto")
+				return fmt.Errorf("incomplete fixed-width field")
 			}
 			data = data[4:]
 		default:
-			return fmt.Errorf("tipo protobuf não suportado")
+			return fmt.Errorf("unsupported Protobuf wire type")
 		}
 		if err := visit(f); err != nil {
 			return err
@@ -139,7 +139,7 @@ func decodeRoute(data []byte) (TopicRoute, error) {
 		switch f.number {
 		case 1, 2, 5, 6, 7:
 			if f.wire != 2 {
-				return fmt.Errorf("string protobuf inválida")
+				return fmt.Errorf("invalid Protobuf string")
 			}
 			switch f.number {
 			case 1:
@@ -155,7 +155,7 @@ func decodeRoute(data []byte) (TopicRoute, error) {
 			}
 		case 3, 4, 8:
 			if f.wire != 0 || f.value > 65535 {
-				return fmt.Errorf("ID de rota inválido")
+				return fmt.Errorf("invalid route ID")
 			}
 			if f.number == 3 {
 				r.BrokerID = uint16(f.value)
@@ -175,12 +175,12 @@ func DecodeRouteTable(data []byte) (RouteTable, error) {
 		switch f.number {
 		case 1:
 			if f.wire != 2 {
-				return fmt.Errorf("versão inválida")
+				return fmt.Errorf("invalid version")
 			}
 			table.Version = string(f.data)
 		case 2:
 			if f.wire != 2 {
-				return fmt.Errorf("rota inválida")
+				return fmt.Errorf("invalid route")
 			}
 			r, err := decodeRoute(f.data)
 			if err != nil {
@@ -189,24 +189,24 @@ func DecodeRouteTable(data []byte) (RouteTable, error) {
 			table.Routes = append(table.Routes, r)
 		case 3:
 			if f.wire != 2 {
-				return fmt.Errorf("broker inválido")
+				return fmt.Errorf("invalid broker")
 			}
 			var b BrokerEndpoint
 			if err := parseProto(f.data, func(v protoField) error {
 				switch v.number {
 				case 1:
 					if v.wire != 0 || v.value > 65535 {
-						return fmt.Errorf("ID inválido")
+						return fmt.Errorf("invalid ID")
 					}
 					b.ID = uint16(v.value)
 				case 2:
 					if v.wire != 2 {
-						return fmt.Errorf("endereço inválido")
+						return fmt.Errorf("invalid address")
 					}
 					b.TCPAddr = string(v.data)
 				case 3:
 					if v.wire != 0 {
-						return fmt.Errorf("disponibilidade inválida")
+						return fmt.Errorf("invalid availability")
 					}
 					b.Available = v.value != 0
 				}
@@ -226,7 +226,7 @@ func DecodeRoutePage(data []byte) (RoutePage, error) {
 		switch f.number {
 		case 1, 3:
 			if f.wire != 2 {
-				return fmt.Errorf("bloco inválido")
+				return fmt.Errorf("invalid data block")
 			}
 			if f.number == 1 {
 				page.Version = string(f.data)
@@ -235,7 +235,7 @@ func DecodeRoutePage(data []byte) (RoutePage, error) {
 			}
 		case 2, 4, 5:
 			if f.wire != 0 {
-				return fmt.Errorf("posição inválida")
+				return fmt.Errorf("invalid offset")
 			}
 			if f.number == 2 {
 				page.Offset = f.value

@@ -44,7 +44,7 @@ func (s *Server) ListenTCP(ctx context.Context) error {
 	s.mu.Lock()
 	if s.tcpRunning || s.TcpListener == nil {
 		s.mu.Unlock()
-		return fmt.Errorf("listener TCP ausente ou já em execução")
+		return fmt.Errorf("TCP listener is missing or already running")
 	}
 	s.tcpRunning = true
 	s.mu.Unlock()
@@ -181,9 +181,9 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 		var operationErr error
 		if req.Operation == message.IDENTIFY {
 			if client != nil {
-				operationErr = fmt.Errorf("cliente já identificado")
+				operationErr = fmt.Errorf("client already identified")
 			} else if req.Topic != 0 || !utf8.Valid(req.Payload) {
-				operationErr = fmt.Errorf("identificação inválida")
+				operationErr = fmt.Errorf("invalid client identification")
 			} else {
 				candidate := &Client{Name: string(req.Payload), TcpConn: conn, TcpAddr: conn.RemoteAddr().(*net.TCPAddr)}
 				operationErr = s.AddClient(candidate)
@@ -193,14 +193,14 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 				}
 			}
 		} else if client == nil {
-			operationErr = fmt.Errorf("IDENTIFY necessário antes da operação")
+			operationErr = fmt.Errorf("IDENTIFY is required before this operation")
 		} else {
 			switch req.Operation {
 			case message.PING:
 				result = []byte{0}
 			case message.REGISTER_UDP:
 				if len(req.Payload) != 2 || binary.BigEndian.Uint16(req.Payload) == 0 {
-					operationErr = fmt.Errorf("porta UDP inválida")
+					operationErr = fmt.Errorf("invalid UDP port")
 				} else {
 					remote := conn.RemoteAddr().(*net.TCPAddr)
 					s.mu.Lock()
@@ -231,7 +231,7 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 				continue
 			case message.ADD:
 				if !utf8.Valid(req.Payload) || len(req.Payload) == 0 {
-					operationErr = fmt.Errorf("nome do tópico inválido")
+					operationErr = fmt.Errorf("invalid topic name")
 				} else {
 					operationErr = s.AddTopic(string(req.Payload), client)
 				}
@@ -251,7 +251,7 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 				}
 				s.mu.RUnlock()
 				if topic == nil {
-					operationErr = fmt.Errorf("tópico inexistente")
+					operationErr = fmt.Errorf("topic does not exist")
 				} else {
 					operationErr = s.RemoveTopic(name, client)
 				}
@@ -260,7 +260,7 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 				operationErr = s.subscriptionByID(req.Topic, client, req.Operation == message.SUB)
 				result = []byte{0}
 			default:
-				operationErr = fmt.Errorf("operação de controle não suportada")
+				operationErr = fmt.Errorf("unsupported control operation")
 			}
 		}
 		if operationErr != nil {
@@ -297,10 +297,10 @@ func (s *Server) subscriptionByID(id uint16, client *Client, add bool) error {
 	defer s.mu.Unlock()
 	topic := s.topicsByID[id]
 	if topic == nil {
-		return fmt.Errorf("tópico inexistente ou transferido")
+		return fmt.Errorf("topic does not exist or has moved")
 	}
 	if s.Clients[client.Name] != client {
-		return fmt.Errorf("cliente desconectado")
+		return fmt.Errorf("client disconnected")
 	}
 	for i, c := range topic.Clients {
 		if c == client {

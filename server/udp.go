@@ -17,16 +17,16 @@ func (s *Server) ListenUDP(ctx context.Context) error {
 	s.mu.Lock()
 	if s.udpListening {
 		s.mu.Unlock()
-		return fmt.Errorf("servidor já está escutando UDP")
+		return fmt.Errorf("server is already listening for UDP")
 	}
 	if len(s.UdpConfig) == 0 {
 		s.mu.Unlock()
-		return fmt.Errorf("servidor não possui canais UDP")
+		return fmt.Errorf("server has no UDP channels")
 	}
 	for _, channel := range s.UdpConfig {
 		if channel == nil || channel.udpConn == nil {
 			s.mu.Unlock()
-			return fmt.Errorf("canal UDP sem conexão")
+			return fmt.Errorf("UDP channel has no connection")
 		}
 	}
 	s.udpListening = true
@@ -80,7 +80,7 @@ func (s *Server) readUDP(ctx context.Context, conn *net.UDPConn, workers *sync.W
 			if errors.As(err, &netErr) && netErr.Timeout() {
 				continue
 			}
-			return fmt.Errorf("receber mensagem UDP: %w", err)
+			return fmt.Errorf("receive UDP message: %w", err)
 		}
 		msg, err := message.DecodeDataMessage(data[:n])
 		if err != nil || msg.Operation != message.SEND {

@@ -14,7 +14,7 @@ func TestRouteProtobufGolden(t *testing.T) {
 	if !bytes.Equal(page.Encode(), want) {
 		t.Fatalf("protobuf wire mismatch: %v", page.Encode())
 	}
-	table := RouteTable{Version: "v", Routes: []TopicRoute{{LogicalID: "key", Name: "João", BrokerID: 2, TopicID: 9, TCPAddr: "127.0.0.1:1", UDPAddr: "127.0.0.1:2", OwnerName: "owner", HomeBrokerID: 1}}, Brokers: []BrokerEndpoint{{ID: 2, TCPAddr: "127.0.0.1:1", Available: true}}}
+	table := RouteTable{Version: "v", Routes: []TopicRoute{{LogicalID: "key", Name: "Zoë", BrokerID: 2, TopicID: 9, TCPAddr: "127.0.0.1:1", UDPAddr: "127.0.0.1:2", OwnerName: "owner", HomeBrokerID: 1}}, Brokers: []BrokerEndpoint{{ID: 2, TCPAddr: "127.0.0.1:1", Available: true}}}
 	decoded, err := DecodeRouteTable(table.Encode())
 	if err != nil {
 		t.Fatal(err)

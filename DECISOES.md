@@ -135,6 +135,13 @@ O cliente mantém uma rotina de recuperação que consulta metadata periodicamen
 - Brokers não encaminham publicações uns aos outros. O `FORWARDING` UDP é o envio do broker responsável aos seus inscritos, não um mecanismo de roteamento entre brokers.
 - Quando a responsabilidade por um tópico mudar, o novo broker e seus endereços precisam aparecer nos metadados para que publishers e subscribers atualizem seu destino.
 
+## Distribuição de novos tópicos
+
+- A criação usa o balanceamento integrado da `feat/controlMessage`: o cliente considera os brokers disponíveis com endereço TCP, conta os tópicos hospedados por cada um na sua visão de rotas e prefere o menor total. O menor ID desempata. Motivo: distribuir novas criações inclusive para brokers vazios, evitando concentrá-las no bootstrap.
+- O cache de endpoints é atualizado tanto por snapshots quanto por deltas. Ele permite escolher brokers que ainda não hospedam nenhum tópico. O cursor e a origem ativa continuam determinando qual visão alimenta essa escolha.
+- Se uma conexão falhar antes do `ADD`, o cliente tenta o próximo candidato. Depois de enviar o comando, não repete a criação em outro broker: perder a resposta não prova que o primeiro deixou de criar o tópico, e repetir poderia produzir duas identidades lógicas.
+- O critério usa quantidade conhecida de tópicos, com propagação eventual. Não mede tráfego e não reserva capacidade entre clientes concorrentes; o custo aceito é um balanceamento aproximado das novas criações. O destino de failover e o retorno ao original continuam seguindo suas próprias regras.
+
 ## Failover e retorno ao broker original
 
 ### Disponibilidade em vez de quórum

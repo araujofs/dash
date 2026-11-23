@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"dash/consts"
 	"dash/message"
@@ -13,9 +14,9 @@ import (
 )
 
 type Broker struct {
-	ID          uint16
-	EnderecoTCP string
-	EnderecoUDP string
+	ID      uint16
+	TCPAddr string
+	UDPAddr string
 }
 type broker = Broker
 type subscriptionBinding struct {
@@ -26,9 +27,9 @@ type subscriptionBinding struct {
 // Client tracks logical topics and reconnects directly to their current owner.
 // UDP sends are best effort; reconnection never replays publications.
 type Client struct {
-	Nome           string
+	Name           string
 	Bootstrap      Broker
-	ConexaoUDP     *net.UDPConn
+	UDPConn        *net.UDPConn
 	RetryInterval  time.Duration
 	Timeout        time.Duration
 	mu             sync.RWMutex
@@ -51,19 +52,19 @@ type Client struct {
 }
 
 func NewClient(name string, bootstrap Broker) *Client {
-	c := New(name, []string{bootstrap.EnderecoTCP})
+	c := New(name, []string{bootstrap.TCPAddr})
 	c.Bootstrap = bootstrap
 	return c
 }
 func New(name string, seeds []string) *Client {
-	c := &Client{Nome: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]bool), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
+	c := &Client{Name: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]bool), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
 	for _, addr := range seeds {
 		if addr != "" {
 			c.seeds[addr] = true
 		}
 	}
 	if len(seeds) > 0 {
-		c.Bootstrap.EnderecoTCP = seeds[0]
+		c.Bootstrap.TCPAddr = seeds[0]
 	}
 	return c
 }
@@ -79,10 +80,10 @@ func (c *Client) orderAddresses(addresses []string) {
 		if a == b {
 			return 0
 		}
-		if a == c.Bootstrap.EnderecoTCP {
+		if a == c.Bootstrap.TCPAddr {
 			return -1
 		}
-		if b == c.Bootstrap.EnderecoTCP {
+		if b == c.Bootstrap.TCPAddr {
 			return 1
 		}
 		if a < b {
@@ -154,7 +155,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.mu.Lock()
 	if c.cancel != nil {
 		c.mu.Unlock()
-		return fmt.Errorf("cliente já conectado")
+		return fmt.Errorf("client already connected")
 	}
 	c.mu.Unlock()
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{})
@@ -163,7 +164,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	c.mu.Lock()
-	c.ConexaoUDP = udp
+	c.UDPConn = udp
 	c.closing = false
 	c.cancel = cancel
 	c.done = make(chan struct{})
@@ -201,14 +202,13 @@ func (c *Client) Connect(ctx context.Context) error {
 	}()
 	return nil
 }
-func (c *Client) Conectar() error { return c.Connect(context.Background()) }
 func (c *Client) closeResources() {
 	c.mu.Lock()
 	c.closing = true
 	sessions := c.sessions
 	c.sessions = make(map[string]*controlConnection)
-	udp := c.ConexaoUDP
-	c.ConexaoUDP = nil
+	udp := c.UDPConn
+	c.UDPConn = nil
 	c.mu.Unlock()
 	for _, s := range sessions {
 		s.close()
@@ -234,16 +234,16 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 	c.connectMu.Lock()
 	defer c.connectMu.Unlock()
 	c.mu.RLock()
-	existing, udp, closing := c.sessions[address], c.ConexaoUDP, c.closing
+	existing, udp, closing := c.sessions[address], c.UDPConn, c.closing
 	c.mu.RUnlock()
 	if closing {
-		return nil, fmt.Errorf("cliente encerrado")
+		return nil, fmt.Errorf("client closed")
 	}
 	if existing != nil && !existing.closed() {
 		return existing, nil
 	}
 	if udp == nil {
-		return nil, fmt.Errorf("cliente não conectado")
+		return nil, fmt.Errorf("client is not connected")
 	}
 	timeout := c.Timeout
 	if timeout <= 0 {
@@ -257,12 +257,12 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 	}
 	s := newControlConnection(conn, func(batch message.RouteBatch) error { return c.acceptRouteBatch(address, conn, batch) }, c.notify)
 	s.address = address
-	reply, err := s.request(callCtx, message.NewControlMessage(message.IDENTIFY, 0, []byte(c.Nome)))
+	reply, err := s.request(callCtx, message.NewControlMessage(message.IDENTIFY, 0, []byte(c.Name)))
 	if err == nil {
 		err = responseError(reply)
 		if err == nil {
 			if len(reply.Payload) != 9 {
-				err = fmt.Errorf("resposta IDENTIFY inválida")
+				err = fmt.Errorf("invalid IDENTIFY response")
 			} else {
 				s.clientID = binary.BigEndian.Uint64(reply.Payload[1:])
 			}
@@ -285,7 +285,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 	if c.closing {
 		c.mu.Unlock()
 		s.close()
-		return nil, fmt.Errorf("cliente encerrado")
+		return nil, fmt.Errorf("client closed")
 	}
 	c.sessions[address] = s
 	c.mu.Unlock()
@@ -293,7 +293,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 }
 func responseError(reply *message.ControlMessage) error {
 	if reply == nil || len(reply.Payload) == 0 {
-		return fmt.Errorf("resposta vazia")
+		return fmt.Errorf("empty response")
 	}
 	if reply.Payload[0] != 0 {
 		return fmt.Errorf("%s", reply.Payload[1:])
@@ -323,7 +323,7 @@ func (c *Client) refresh(ctx context.Context) error {
 	if i := slices.Index(addresses, source); i > 0 {
 		addresses[0], addresses[i] = addresses[i], addresses[0]
 	}
-	var last error = fmt.Errorf("nenhum broker configurado")
+	var last error = fmt.Errorf("no brokers configured")
 	for _, addr := range addresses {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -405,13 +405,13 @@ func (c *Client) Resolve(topic string) (message.TopicRoute, error) {
 	for _, r := range c.routes {
 		if r.Name == topic {
 			if found.LogicalID != "" {
-				return found, fmt.Errorf("nome ambíguo; use LogicalID")
+				return found, fmt.Errorf("ambiguous topic name, use LogicalID")
 			}
 			found = r
 		}
 	}
 	if found.LogicalID == "" {
-		return found, fmt.Errorf("rota de tópico indisponível: %s", topic)
+		return found, fmt.Errorf("no route available for topic %s", topic)
 	}
 	return found, nil
 }
@@ -448,7 +448,7 @@ func (c *Client) Subscribe(ctx context.Context, topic string) error {
 		return err
 	}
 	if !c.SubscriptionReady(r.LogicalID) {
-		return fmt.Errorf("inscrição pendente de recuperação")
+		return fmt.Errorf("subscription pending recovery")
 	}
 	return nil
 }
@@ -501,20 +501,20 @@ func (c *Client) Publish(ctx context.Context, topic, payload string) error {
 		return err
 	}
 	c.mu.RLock()
-	udp := c.ConexaoUDP
+	udp := c.UDPConn
 	c.mu.RUnlock()
 	if udp == nil {
-		return fmt.Errorf("UDP não conectado")
+		return fmt.Errorf("UDP socket is not connected")
 	}
 	_, err = udp.WriteToUDP(message.NewMessage(message.SEND, r.TopicID, s.clientID, payload).Encode(), addr)
 	return err
 }
 func (c *Client) Receive(ctx context.Context) (*message.DataMessage, error) {
 	c.mu.RLock()
-	udp := c.ConexaoUDP
+	udp := c.UDPConn
 	c.mu.RUnlock()
 	if udp == nil {
-		return nil, fmt.Errorf("UDP não conectado")
+		return nil, fmt.Errorf("UDP socket is not connected")
 	}
 	data := make([]byte, consts.MAX_DATA_MESSAGE_SIZE)
 	for ctx.Err() == nil {
@@ -535,26 +535,53 @@ func (c *Client) Receive(ctx context.Context) (*message.DataMessage, error) {
 	}
 	return nil, ctx.Err()
 }
+func (c *Client) topicCreationBrokers() []message.BrokerEndpoint {
+	c.mu.RLock()
+	brokers := make([]message.BrokerEndpoint, 0, len(c.brokers))
+	for _, broker := range c.brokers {
+		if broker.Available && broker.TCPAddr != "" {
+			brokers = append(brokers, broker)
+		}
+	}
+	topicCounts := make(map[uint16]int, len(brokers))
+	for _, route := range c.routes {
+		topicCounts[route.BrokerID]++
+	}
+	c.mu.RUnlock()
+
+	slices.SortFunc(brokers, func(a, b message.BrokerEndpoint) int {
+		if byCount := cmp.Compare(topicCounts[a.ID], topicCounts[b.ID]); byCount != 0 {
+			return byCount
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return brokers
+}
+
+func (c *Client) topicCreationSession(ctx context.Context) (*controlConnection, error) {
+	lastErr := fmt.Errorf("no broker available to create topic")
+	for _, broker := range c.topicCreationBrokers() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		session, err := c.connection(ctx, broker.TCPAddr)
+		if err == nil {
+			return session, nil
+		}
+		lastErr = fmt.Errorf("connect to broker %d to create topic: %w", broker.ID, err)
+	}
+	return nil, lastErr
+}
+
 func (c *Client) CreateTopic(ctx context.Context, name string) (string, error) {
 	if err := c.Recover(ctx); err != nil {
 		return "", err
 	}
-	c.mu.RLock()
-	addresses := make([]string, 0, len(c.sessions))
-	for addr, s := range c.sessions {
-		if !s.closed() {
-			addresses = append(addresses, addr)
-		}
-	}
-	c.mu.RUnlock()
-	c.orderAddresses(addresses)
-	if len(addresses) == 0 {
-		return "", fmt.Errorf("nenhuma sessão disponível")
-	}
-	s, err := c.connection(ctx, addresses[0])
+	s, err := c.topicCreationSession(ctx)
 	if err != nil {
 		return "", err
 	}
+	// A failed reply can follow a successful ADD, so send it to only one broker.
 	reply, err := c.request(ctx, s, message.ADD, 0, []byte(name))
 	if err == nil {
 		err = responseError(reply)
@@ -563,7 +590,7 @@ func (c *Client) CreateTopic(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	if len(reply.Payload) < 4 {
-		return "", fmt.Errorf("resposta ADD inválida")
+		return "", fmt.Errorf("invalid ADD response")
 	}
 	key := string(reply.Payload[3:])
 	_ = c.Recover(ctx)
@@ -587,8 +614,3 @@ func (c *Client) DeleteTopic(ctx context.Context, topic string) error {
 	}
 	return c.Recover(ctx)
 }
-func (c *Client) Inscrever(topic string) error { return c.Subscribe(context.Background(), topic) }
-func (c *Client) Publicar(topic, payload string) error {
-	return c.Publish(context.Background(), topic, payload)
-}
-func (c *Client) Publciar(topic, payload string) error { return c.Publicar(topic, payload) }

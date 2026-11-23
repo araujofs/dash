@@ -30,7 +30,7 @@ type Buffer[T any] struct {
 
 func (b *Buffer[T]) Queue(item *Item[T]) error {
 	if item.buffer != nil || item.next != nil {
-		return errors.New("impossível enfileirar mensagem já enfileirada")
+		return errors.New("cannot queue an item that is already queued")
 	}
 
 	item.buffer = b
@@ -80,7 +80,7 @@ func (b *Buffer[T]) Dequeue() *Item[T] {
 }
 
 func (b *Buffer[T]) All() iter.Seq[T] {
-	// yield é o codigo do for
+	// Call yield for each item until the loop stops.
 	return func(yield func(T) bool) {
 		for item := b.head; item != nil; item = item.next {
 			if !yield(item.value) {

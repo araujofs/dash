@@ -53,7 +53,7 @@ func (s *controlConnection) request(ctx context.Context, req *message.ControlMes
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
 	if s.closed() {
-		return nil, fmt.Errorf("conexão encerrada")
+		return nil, fmt.Errorf("connection closed")
 	}
 	replies := make(chan *message.ControlMessage, 1)
 	s.mu.Lock()
@@ -76,7 +76,7 @@ func (s *controlConnection) request(ctx context.Context, req *message.ControlMes
 	case reply := <-replies:
 		return reply, nil
 	case <-s.done:
-		return nil, fmt.Errorf("conexão encerrada")
+		return nil, fmt.Errorf("connection closed")
 	case <-ctx.Done():
 		s.close()
 		return nil, ctx.Err()

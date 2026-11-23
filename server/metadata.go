@@ -405,7 +405,7 @@ func (r *MetadataReplica) Apply(chunk MetadataChunk) (MetadataAck, error) {
 		return ack, nil
 	}
 	if chunk.Generation == "" || r.retired[chunk.Generation] {
-		return ack, fmt.Errorf("geração de metadata inválida ou substituída")
+		return ack, fmt.Errorf("invalid or superseded metadata generation")
 	}
 	if chunk.Generation == r.cursor.Generation && chunk.Through <= r.cursor.Revision {
 		return ack, nil
@@ -441,7 +441,7 @@ func (r *MetadataReplica) Apply(chunk MetadataChunk) (MetadataAck, error) {
 		return ack, err
 	}
 	if uint64(len(events)) != chunk.Through-chunk.After {
-		return ack, fmt.Errorf("sequência incompleta de eventos")
+		return ack, fmt.Errorf("incomplete event sequence")
 	}
 	broker := cloneBroker(r.broker)
 	if chunk.Generation != r.cursor.Generation {
@@ -460,17 +460,17 @@ func (r *MetadataReplica) Apply(chunk MetadataChunk) (MetadataAck, error) {
 	}
 	for i, event := range events {
 		if event.Revision != chunk.After+uint64(i)+1 {
-			return ack, fmt.Errorf("lacuna de revisões")
+			return ack, fmt.Errorf("gap in metadata revisions")
 		}
 		switch event.Kind {
 		case BrokerUpdated:
 			if event.Broker.ID != r.id || len(event.Broker.Topics) != 0 {
-				return ack, fmt.Errorf("origem de evento inválida")
+				return ack, fmt.Errorf("invalid event origin")
 			}
 			broker = cloneBroker(event.Broker)
 		case TopicUpdated:
 			if event.Topic.ID == 0 {
-				return ack, fmt.Errorf("ID de tópico inválido")
+				return ack, fmt.Errorf("invalid topic ID")
 			}
 			topics[event.Topic.ID] = event.Topic
 		case TopicRemoved, TopicReleased:
@@ -480,7 +480,7 @@ func (r *MetadataReplica) Apply(chunk MetadataChunk) (MetadataAck, error) {
 		case TopicDeleted:
 			removed[event.Topic.LogicalID] = event.Topic
 		default:
-			return ack, fmt.Errorf("tipo de evento inválido")
+			return ack, fmt.Errorf("invalid event type")
 		}
 	}
 	broker.Topics = make([]TopicMetadata, 0, len(topics))
@@ -522,7 +522,7 @@ func (r *MetadataReplica) InstallSnapshot(broker BrokerMetadata, cursor Metadata
 		cursor.Origin = r.id
 	}
 	if cursor.Origin != r.id || broker.ID != r.id || cursor.Generation == "" || r.retired[cursor.Generation] {
-		return fmt.Errorf("snapshot de origem ou geração inválida")
+		return fmt.Errorf("invalid snapshot origin or generation")
 	}
 	if cursor.Generation == r.cursor.Generation && cursor.Revision <= r.cursor.Revision {
 		return nil
@@ -530,7 +530,7 @@ func (r *MetadataReplica) InstallSnapshot(broker BrokerMetadata, cursor Metadata
 	seen := make(map[uint16]bool)
 	for _, topic := range broker.Topics {
 		if topic.ID == 0 || seen[topic.ID] {
-			return fmt.Errorf("tópicos inválidos no snapshot")
+			return fmt.Errorf("invalid topics in snapshot")
 		}
 		seen[topic.ID] = true
 	}

@@ -285,7 +285,7 @@ Tombstones se propagam para que uma cópia antiga não ressuscite um tópico exc
 
 `Server.Run(ctx, RPCConfig)` inicia TCP de clientes, UDP e RPC; uma falha de serviço ou cancelamento encerra o conjunto. Também é possível executar `ListenTCP`, `ListenUDP` e `ListenRPC` separadamente. `Server.Close` fecha os listeners e solicita o encerramento RPC; os loops aguardam as rotinas que iniciaram antes de retornar.
 
-`client.New(nome, seedsTCP)` cria o cliente. `Connect(ctx)` inicia reconhecimento, consulta de rotas e monitor de recuperação. `Subscribe` guarda a identidade lógica desejada; `Recover` atualiza rotas e restaura inscrições automaticamente; `SubscriptionReady` permite consultar se a inscrição atual já foi restabelecida. `Publish` envia diretamente ao endereço UDP da rota, usando o ID da sessão daquele broker. `Receive` lê `FORWARDING`, e `Close` encerra sessões e socket UDP.
+`client.New(name, seedsTCP)` cria o cliente. `Connect(ctx)` inicia reconhecimento, consulta de rotas e monitor de recuperação. `Subscribe` guarda a identidade lógica desejada; `Recover` atualiza rotas e restaura inscrições automaticamente; `SubscriptionReady` permite consultar se a inscrição atual já foi restabelecida. `Publish` envia diretamente ao endereço UDP da rota, usando o ID da sessão daquele broker. `Receive` lê `FORWARDING`, e `Close` encerra sessões e socket UDP.
 
 As rotas novas são aplicadas antes de refazer as inscrições, portanto conhecer a rota não implica que a inscrição já esteja pronta; use `SubscriptionReady` quando essa distinção importar. Falhas e ausência de rota podem resultar em erro de publicação. Não há fila durável nem retransmissão automática de datagramas enviados durante a falha.
 

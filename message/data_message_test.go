@@ -10,7 +10,7 @@ import (
 func TestDataMessageRoundTrip(t *testing.T) {
 	for _, operation := range []Operation{SEND, FORWARDING} {
 		for _, clientID := range []uint64{0, 1, ^uint64(0)} {
-			for _, name := range []string{"", "alice", "João", strings.Repeat("n", consts.MAX_CLIENT_NAME_SIZE)} {
+			for _, name := range []string{"", "alice", "Zoë", strings.Repeat("n", consts.MAX_CLIENT_NAME_SIZE)} {
 				for _, payload := range []string{"", "hello", "\x03bob\x00data", strings.Repeat("a", 2048), strings.Repeat("a", 2049)} {
 					original := NewMessage(operation, 42, clientID, payload)
 					original.Name = name
