@@ -35,3 +35,13 @@ func newTopic(id uint16, name string, owner *Client) *Topic {
 		// Server:  server,
 	}
 }
+
+// User-supplied names may themselves contain @LogicalID, so keep searching
+// rather than overwriting a different topic when rebuilding the local index.
+func (s *Server) topicIndexLocked(name, logicalID string) string {
+	index := name
+	for s.Topics[index] != nil {
+		index += "@" + logicalID
+	}
+	return index
+}

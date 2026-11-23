@@ -94,6 +94,7 @@ type MetadataStore struct {
 	historySize int
 	maxEvents   int
 	maxBytes    int
+	disk        *catalogDisk
 }
 
 func encodeMetadata(value any) []byte {
@@ -168,42 +169,71 @@ func (s *MetadataStore) UpdateBroker(broker BrokerMetadata) {
 	s.appendLocked(MetadataEvent{Kind: BrokerUpdated, Broker: broker})
 }
 
-func (s *MetadataStore) UpsertTopic(topic TopicMetadata) {
+func (s *MetadataStore) UpsertTopic(topic TopicMetadata) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.saveMutationLocked(&topic, 0, []TopicMetadata{topic}, nil); err != nil {
+		return err
+	}
 	s.rememberLocked([]TopicMetadata{topic}, nil)
 	s.stateSize -= s.topicSizes[topic.ID]
 	s.topics[topic.ID] = topic
 	s.topicSizes[topic.ID] = len(encodeMetadata(topic))
 	s.stateSize += s.topicSizes[topic.ID]
 	s.appendLocked(MetadataEvent{Kind: TopicUpdated, Topic: topic})
+	return nil
 }
 
-func (s *MetadataStore) RemoveTopic(id uint16) {
+func (s *MetadataStore) RemoveTopic(id uint16) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	topic := s.topics[id]
+	if err := s.saveMutationLocked(nil, id, nil, []TopicMetadata{topic}); err != nil {
+		return err
+	}
 	s.rememberLocked(nil, []TopicMetadata{topic})
 	s.stateSize -= s.topicSizes[id]
 	delete(s.topicSizes, id)
 	delete(s.topics, id)
 	s.appendLocked(MetadataEvent{Kind: TopicRemoved, Topic: topic})
+	return nil
 }
 
 // ReleaseTopic removes a hosting claim without deleting the logical topic.
-func (s *MetadataStore) ReleaseTopic(id uint16) {
+func (s *MetadataStore) ReleaseTopic(id uint16) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	topic := s.topics[id]
+	if err := s.saveMutationLocked(nil, id, nil, nil); err != nil {
+		return err
+	}
 	s.stateSize -= s.topicSizes[id]
 	delete(s.topicSizes, id)
 	delete(s.topics, id)
 	s.appendLocked(MetadataEvent{Kind: TopicReleased, Topic: topic})
+	return nil
 }
-func (s *MetadataStore) Remember(known, removed []TopicMetadata) bool {
+func (s *MetadataStore) Remember(known, removed []TopicMetadata) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.rememberLocked(known, removed)
+	var newKnown, newRemoved []TopicMetadata
+	for _, t := range known {
+		if _, ok := s.known[t.LogicalID]; !ok && t.LogicalID != "" {
+			newKnown = append(newKnown, t)
+		}
+	}
+	for _, t := range removed {
+		if _, ok := s.removed[t.LogicalID]; !ok && t.LogicalID != "" {
+			newRemoved = append(newRemoved, t)
+		}
+	}
+	if len(newKnown) == 0 && len(newRemoved) == 0 {
+		return false, nil
+	}
+	if err := s.saveMutationLocked(nil, 0, newKnown, newRemoved); err != nil {
+		return false, err
+	}
+	return s.rememberLocked(newKnown, newRemoved), nil
 }
 func (s *MetadataStore) rememberLocked(known, removed []TopicMetadata) bool {
 	changed := false
@@ -343,12 +373,13 @@ type metadataPartial struct {
 // MetadataReplica applies one origin's ordered events or atomically installs a
 // complete snapshot. It does not write received events into the local journal.
 type MetadataReplica struct {
-	mu      sync.RWMutex
-	id      uint16
-	cursor  MetadataCursor
-	broker  BrokerMetadata
-	partial metadataPartial
-	retired map[string]bool
+	mu            sync.RWMutex
+	id            uint16
+	cursor        MetadataCursor
+	broker        BrokerMetadata
+	partial       metadataPartial
+	retired       map[string]bool
+	beforeInstall func(BrokerMetadata) error
 }
 
 func NewMetadataReplica(id uint16) *MetadataReplica {
@@ -466,16 +497,24 @@ func (r *MetadataReplica) Apply(chunk MetadataChunk) (MetadataAck, error) {
 		broker.Topics = append(broker.Topics, topic)
 	}
 	slices.SortFunc(broker.Topics, func(a, b TopicMetadata) int { return int(a.ID) - int(b.ID) })
-	r.installLocked(broker, MetadataCursor{Generation: chunk.Generation, Revision: chunk.Through})
+	if err := r.installLocked(broker, MetadataCursor{Generation: chunk.Generation, Revision: chunk.Through}); err != nil {
+		return ack, err
+	}
 	ack.Cursor = r.cursor
 	return ack, nil
 }
 
-func (r *MetadataReplica) installLocked(broker BrokerMetadata, cursor MetadataCursor) {
+func (r *MetadataReplica) installLocked(broker BrokerMetadata, cursor MetadataCursor) error {
+	if r.beforeInstall != nil {
+		if err := r.beforeInstall(broker); err != nil {
+			return err
+		}
+	}
 	if r.cursor.Generation != "" && r.cursor.Generation != cursor.Generation {
 		r.retired[r.cursor.Generation] = true
 	}
 	r.broker, r.cursor, r.partial = cloneBroker(broker), cursor, metadataPartial{}
+	return nil
 }
 
 func (r *MetadataReplica) InstallSnapshot(broker BrokerMetadata, cursor MetadataCursor) error {
@@ -494,6 +533,5 @@ func (r *MetadataReplica) InstallSnapshot(broker BrokerMetadata, cursor Metadata
 		}
 		seen[topic.ID] = true
 	}
-	r.installLocked(broker, cursor)
-	return nil
+	return r.installLocked(broker, cursor)
 }

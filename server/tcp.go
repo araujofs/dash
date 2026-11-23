@@ -323,5 +323,14 @@ func (s *Server) Close() error {
 			}
 		}
 	}
+	s.mu.Lock()
+	if s.metadata != nil {
+		s.metadata.mu.Lock()
+		if s.metadata.disk != nil {
+			errs = append(errs, s.metadata.disk.close())
+		}
+		s.metadata.mu.Unlock()
+	}
+	s.mu.Unlock()
 	return errors.Join(errs...)
 }

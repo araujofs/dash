@@ -10,13 +10,18 @@ import (
 	"time"
 )
 
-func (s *Server) rememberMetadata(metadata BrokerMetadata) {
+func (s *Server) rememberMetadata(metadata BrokerMetadata) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	known := append(slices.Clone(metadata.KnownTopics), metadata.Topics...)
-	if s.metadataLocked().Remember(known, metadata.RemovedTopics) {
+	changed, err := s.metadataLocked().Remember(known, metadata.RemovedTopics)
+	if err != nil {
+		return err
+	}
+	if changed {
 		s.notifyMetadataLocked()
 	}
+	return nil
 }
 
 // TopicDestination is shared by all survivors: prefer home, otherwise rendezvous
@@ -102,8 +107,9 @@ func (r *brokerRuntime) reconcileTopics() {
 		local := s.topicsByLogical[key]
 		if removed[key] {
 			if local != nil {
-				s.releaseHostedLocked(local)
-				changed = true
+				if s.releaseHostedLocked(local) == nil {
+					changed = true
+				}
 			}
 			continue
 		}
@@ -117,21 +123,22 @@ func (r *brokerRuntime) reconcileTopics() {
 			}
 			local = newTopic(id, t.Name, s.Clients[t.OwnerName])
 			local.LogicalID, local.HomeBrokerID, local.OwnerName = key, t.HomeBrokerID, t.OwnerName
-			index := t.Name
-			if s.Topics[index] != nil {
-				index = t.Name + "@" + key
-			}
+			index := s.topicIndexLocked(t.Name, key)
 			local.indexName = index
 			if s.topicsByLogical == nil {
 				s.topicsByLogical = make(map[string]*Topic)
 			}
+			if err := s.metadata.UpsertTopic(local.metadata()); err != nil {
+				s.TopicSeq.Release(id)
+				continue
+			}
 			s.Topics[index], s.topicsByID[id], s.topicsByLogical[key] = local, local, local
-			s.metadata.UpsertTopic(local.metadata())
 			changed = true
 		} else if owner != s.Id && local != nil && hosted[key][owner] {
 			// Keep serving during handoff until the preferred destination advertises it.
-			s.releaseHostedLocked(local)
-			changed = true
+			if s.releaseHostedLocked(local) == nil {
+				changed = true
+			}
 		}
 	}
 	if changed {
@@ -139,12 +146,15 @@ func (r *brokerRuntime) reconcileTopics() {
 	}
 }
 
-func (s *Server) releaseHostedLocked(topic *Topic) {
+func (s *Server) releaseHostedLocked(topic *Topic) error {
+	if err := s.metadata.ReleaseTopic(topic.Id); err != nil {
+		return err
+	}
 	delete(s.Topics, topic.indexName)
 	delete(s.topicsByID, topic.Id)
 	delete(s.topicsByLogical, topic.LogicalID)
 	s.TopicSeq.Release(topic.Id)
-	s.metadata.ReleaseTopic(topic.Id)
+	return nil
 }
 
 // RoutingTable exposes actual hosting claims, with a deterministic preference

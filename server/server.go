@@ -210,10 +210,13 @@ func (s *Server) AddTopic(name string, client *Client) error {
 	if s.topicsByLogical == nil {
 		s.topicsByLogical = make(map[string]*Topic)
 	}
+	if err := metadata.UpsertTopic(topic.metadata()); err != nil {
+		s.TopicSeq.Release(id)
+		return err
+	}
 	s.topicsByLogical[topic.LogicalID] = topic
 	s.Topics[name] = topic
 	s.topicsByID[id] = topic
-	metadata.UpsertTopic(topic.metadata())
 	s.notifyMetadataLocked()
 	return nil
 }
@@ -234,11 +237,13 @@ func (s *Server) RemoveTopic(name string, client *Client) error {
 	}
 
 	metadata := s.metadataLocked()
+	if err := metadata.RemoveTopic(toRemove.Id); err != nil {
+		return err
+	}
 	delete(s.Topics, name)
 	delete(s.topicsByID, toRemove.Id)
 	delete(s.topicsByLogical, toRemove.LogicalID)
 	s.TopicSeq.Release(toRemove.Id)
-	metadata.RemoveTopic(toRemove.Id)
 	s.notifyMetadataLocked()
 	return nil
 }

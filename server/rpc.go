@@ -163,7 +163,7 @@ func (b *BrokerRPC) ApplyChanges(req ApplyChangesRequest, reply *MetadataAck) er
 		p.status(true, req.Chunk.Done && !req.Chunk.More)
 		if req.Chunk.Done {
 			metadata, _ := p.replica.Snapshot()
-			b.runtime.server.rememberMetadata(metadata)
+			err = b.runtime.server.rememberMetadata(metadata)
 		}
 	}
 	return err
@@ -388,7 +388,9 @@ func (s *Server) serveRPC(ctx context.Context, listener net.Listener, config RPC
 	r.started = time.Now()
 	r.cancel = cancel
 	for _, cfg := range config.Peers {
-		r.peers[cfg.ID] = &rpcPeer{config: cfg, replica: NewMetadataReplica(cfg.ID), wake: make(chan struct{}, 1)}
+		replica := NewMetadataReplica(cfg.ID)
+		replica.beforeInstall = s.rememberMetadata
+		r.peers[cfg.ID] = &rpcPeer{config: cfg, replica: replica, wake: make(chan struct{}, 1)}
 	}
 	service := rpc.NewServer()
 	if err := service.RegisterName("Broker", &BrokerRPC{runtime: r}); err != nil {
@@ -539,7 +541,9 @@ func (r *brokerRuntime) syncRound(ctx context.Context, peer *rpcPeer) error {
 	}
 	peer.status(true, true)
 	remote, _ := peer.replica.Snapshot()
-	r.server.rememberMetadata(remote)
+	if err := r.server.rememberMetadata(remote); err != nil {
+		return err
+	}
 	// Ping reports how much of our journal the recipient has already installed.
 	cursor, through, offset := identity.Received, uint64(0), 0
 	for ctx.Err() == nil {
