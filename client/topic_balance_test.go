@@ -52,7 +52,7 @@ func TestCreateTopicSelectsBroker(t *testing.T) {
 			key, err := c.CreateTopic(t.Context(), "new-topic")
 			switch {
 			case test.wantBroker == 0:
-				checkOperationError(t, err, "nenhum broker disponível para criar tópico")
+				checkOperationError(t, err, "no broker available to create topic")
 			case test.wantRejection:
 				checkOperationError(t, err, "topic already exists")
 			default:

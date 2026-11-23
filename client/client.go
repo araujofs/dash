@@ -114,7 +114,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.mu.Lock()
 	if c.cancel != nil {
 		c.mu.Unlock()
-		return fmt.Errorf("cliente já conectado")
+		return fmt.Errorf("client already connected")
 	}
 	c.mu.Unlock()
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{})
@@ -197,13 +197,13 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 	existing, udp, closing := c.sessions[address], c.ConexaoUDP, c.closing
 	c.mu.RUnlock()
 	if closing {
-		return nil, fmt.Errorf("cliente encerrado")
+		return nil, fmt.Errorf("client closed")
 	}
 	if existing != nil && !existing.closed() {
 		return existing, nil
 	}
 	if udp == nil {
-		return nil, fmt.Errorf("cliente não conectado")
+		return nil, fmt.Errorf("client is not connected")
 	}
 	timeout := c.Timeout
 	if timeout <= 0 {
@@ -222,7 +222,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 		err = responseError(reply)
 		if err == nil {
 			if len(reply.Payload) != 9 {
-				err = fmt.Errorf("resposta IDENTIFY inválida")
+				err = fmt.Errorf("invalid IDENTIFY response")
 			} else {
 				s.clientID = binary.BigEndian.Uint64(reply.Payload[1:])
 			}
@@ -245,7 +245,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 	if c.closing {
 		c.mu.Unlock()
 		s.close()
-		return nil, fmt.Errorf("cliente encerrado")
+		return nil, fmt.Errorf("client closed")
 	}
 	c.sessions[address] = s
 	c.mu.Unlock()
@@ -253,7 +253,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 }
 func responseError(reply *message.ControlMessage) error {
 	if reply == nil || len(reply.Payload) == 0 {
-		return fmt.Errorf("resposta vazia")
+		return fmt.Errorf("empty response")
 	}
 	if reply.Payload[0] != 0 {
 		return fmt.Errorf("%s", reply.Payload[1:])
@@ -277,7 +277,7 @@ func (c *Client) refresh(ctx context.Context) error {
 	}
 	c.mu.RUnlock()
 	c.orderAddresses(addresses)
-	var last error = fmt.Errorf("nenhum broker configurado")
+	var last error = fmt.Errorf("no brokers configured")
 	for _, addr := range addresses {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -355,13 +355,13 @@ func (c *Client) Resolve(topic string) (message.TopicRoute, error) {
 	for _, r := range c.routes {
 		if r.Name == topic {
 			if found.LogicalID != "" {
-				return found, fmt.Errorf("nome ambíguo; use LogicalID")
+				return found, fmt.Errorf("ambiguous topic name, use LogicalID")
 			}
 			found = r
 		}
 	}
 	if found.LogicalID == "" {
-		return found, fmt.Errorf("rota de tópico indisponível: %s", topic)
+		return found, fmt.Errorf("no route available for topic %s", topic)
 	}
 	return found, nil
 }
@@ -398,7 +398,7 @@ func (c *Client) Subscribe(ctx context.Context, topic string) error {
 		return err
 	}
 	if !c.SubscriptionReady(r.LogicalID) {
-		return fmt.Errorf("inscrição pendente de recuperação")
+		return fmt.Errorf("subscription pending recovery")
 	}
 	return nil
 }
@@ -454,7 +454,7 @@ func (c *Client) Publish(ctx context.Context, topic, payload string) error {
 	udp := c.ConexaoUDP
 	c.mu.RUnlock()
 	if udp == nil {
-		return fmt.Errorf("UDP não conectado")
+		return fmt.Errorf("UDP socket is not connected")
 	}
 	_, err = udp.WriteToUDP(message.NewMessage(message.SEND, r.TopicID, s.clientID, payload).Encode(), addr)
 	return err
@@ -464,7 +464,7 @@ func (c *Client) Receive(ctx context.Context) (*message.DataMessage, error) {
 	udp := c.ConexaoUDP
 	c.mu.RUnlock()
 	if udp == nil {
-		return nil, fmt.Errorf("UDP não conectado")
+		return nil, fmt.Errorf("UDP socket is not connected")
 	}
 	data := make([]byte, consts.MAX_DATA_MESSAGE_SIZE)
 	for ctx.Err() == nil {
@@ -509,7 +509,7 @@ func (c *Client) topicCreationBrokers() []message.BrokerEndpoint {
 }
 
 func (c *Client) topicCreationSession(ctx context.Context) (*controlConnection, error) {
-	lastErr := fmt.Errorf("nenhum broker disponível para criar tópico")
+	lastErr := fmt.Errorf("no broker available to create topic")
 	for _, broker := range c.topicCreationBrokers() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -518,7 +518,7 @@ func (c *Client) topicCreationSession(ctx context.Context) (*controlConnection, 
 		if err == nil {
 			return session, nil
 		}
-		lastErr = fmt.Errorf("conectar ao broker %d para criar tópico: %w", broker.ID, err)
+		lastErr = fmt.Errorf("connect to broker %d to create topic: %w", broker.ID, err)
 	}
 	return nil, lastErr
 }
@@ -540,7 +540,7 @@ func (c *Client) CreateTopic(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	if len(reply.Payload) < 4 {
-		return "", fmt.Errorf("resposta ADD inválida")
+		return "", fmt.Errorf("invalid ADD response")
 	}
 	key := string(reply.Payload[3:])
 	_ = c.Recover(ctx)

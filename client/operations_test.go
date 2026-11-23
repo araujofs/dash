@@ -100,7 +100,7 @@ func TestCreateTopic(t *testing.T) {
 	}{
 		{name: "accepted", reply: append([]byte{0, 0, 7}, "orders-key"...), wantKey: "orders-key"},
 		{name: "rejected", reply: append([]byte{1}, "topic already exists"...), wantErr: "topic already exists"},
-		{name: "invalid reply", reply: []byte{0, 0, 7}, wantErr: "resposta ADD inválida"},
+		{name: "invalid reply", reply: []byte{0, 0, 7}, wantErr: "invalid ADD response"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			c := clientWithTestRoute()
@@ -146,7 +146,7 @@ func TestTopicAndSubscriptionOperations(t *testing.T) {
 				case message.SUB:
 					err = c.Subscribe(t.Context(), key)
 					if result.err != "" {
-						wantErr = "inscrição pendente de recuperação"
+						wantErr = "subscription pending recovery"
 					}
 					if ready := c.SubscriptionReady(key); ready != (result.err == "") {
 						t.Fatalf("subscription ready = %t after %s SUB", ready, result.name)
