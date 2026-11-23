@@ -26,25 +26,28 @@ type subscriptionBinding struct {
 // Client tracks logical topics and reconnects directly to their current owner.
 // UDP sends are best effort; reconnection never replays publications.
 type Client struct {
-	Nome          string
-	Bootstrap     Broker
-	ConexaoUDP    *net.UDPConn
-	RetryInterval time.Duration
-	Timeout       time.Duration
-	mu            sync.RWMutex
-	lifecycleMu   sync.Mutex
-	closing       bool
-	connectMu     sync.Mutex
-	reconcileMu   sync.Mutex
-	sessions      map[string]*controlConnection
-	seeds         map[string]bool
-	routes        map[string]message.TopicRoute
-	version       string
-	desired       map[string]bool
-	bindings      map[string]subscriptionBinding
-	wake          chan struct{}
-	cancel        context.CancelFunc
-	done          chan struct{}
+	Nome           string
+	Bootstrap      Broker
+	ConexaoUDP     *net.UDPConn
+	RetryInterval  time.Duration
+	Timeout        time.Duration
+	mu             sync.RWMutex
+	lifecycleMu    sync.Mutex
+	closing        bool
+	connectMu      sync.Mutex
+	reconcileMu    sync.Mutex
+	sessions       map[string]*controlConnection
+	seeds          map[string]bool
+	routes         map[string]message.TopicRoute
+	version        string
+	brokers        []message.BrokerEndpoint
+	cursor         message.MetadataCursor
+	metadataSource string
+	desired        map[string]bool
+	bindings       map[string]subscriptionBinding
+	wake           chan struct{}
+	cancel         context.CancelFunc
+	done           chan struct{}
 }
 
 func NewClient(name string, bootstrap Broker) *Client {
@@ -91,6 +94,7 @@ func (c *Client) orderAddresses(addresses []string) {
 func (c *Client) acceptRoutes(table message.RouteTable) {
 	c.mu.Lock()
 	c.version = table.Version
+	c.brokers = slices.Clone(table.Brokers)
 	c.routes = make(map[string]message.TopicRoute, len(table.Routes))
 	for _, r := range table.Routes {
 		c.routes[r.LogicalID] = r
@@ -105,6 +109,45 @@ func (c *Client) acceptRoutes(table message.RouteTable) {
 	}
 	c.mu.Unlock()
 }
+
+// MetadataCursor reports the last fully applied position of the active source.
+func (c *Client) MetadataCursor() message.MetadataCursor {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cursor
+}
+
+func (c *Client) acceptRouteBatch(source string, sourceConn net.Conn, batch message.RouteBatch) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if source != c.metadataSource || sourceConn != nil && (c.sessions[source] == nil || c.sessions[source].conn != sourceConn) {
+		return errInactiveMetadataSource
+	}
+	current := message.RouteTable{Version: c.version, Brokers: c.brokers}
+	for _, r := range c.routes {
+		current.Routes = append(current.Routes, r)
+	}
+	table, cursor, err := message.ApplyRouteBatch(current, c.cursor, batch)
+	if err != nil {
+		c.cursor = message.MetadataCursor{}
+		return err
+	}
+	c.version, c.cursor, c.brokers = table.Version, cursor, slices.Clone(table.Brokers)
+	c.routes = make(map[string]message.TopicRoute, len(table.Routes))
+	for _, r := range table.Routes {
+		c.routes[r.LogicalID] = r
+		if r.TCPAddr != "" {
+			c.seeds[r.TCPAddr] = true
+		}
+	}
+	for _, b := range table.Brokers {
+		if b.TCPAddr != "" {
+			c.seeds[b.TCPAddr] = true
+		}
+	}
+	return nil
+}
+
 func (c *Client) Connect(ctx context.Context) error {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
@@ -212,7 +255,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 	if err != nil {
 		return nil, err
 	}
-	s := newControlConnection(conn, c.acceptRoutes, c.notify)
+	s := newControlConnection(conn, func(batch message.RouteBatch) error { return c.acceptRouteBatch(address, conn, batch) }, c.notify)
 	s.address = address
 	reply, err := s.request(callCtx, message.NewControlMessage(message.IDENTIFY, 0, []byte(c.Nome)))
 	if err == nil {
@@ -274,6 +317,12 @@ func (c *Client) refresh(ctx context.Context) error {
 	}
 	c.mu.RUnlock()
 	c.orderAddresses(addresses)
+	c.mu.RLock()
+	source := c.metadataSource
+	c.mu.RUnlock()
+	if i := slices.Index(addresses, source); i > 0 {
+		addresses[0], addresses[i] = addresses[i], addresses[0]
+	}
 	var last error = fmt.Errorf("nenhum broker configurado")
 	for _, addr := range addresses {
 		if ctx.Err() != nil {
@@ -284,10 +333,14 @@ func (c *Client) refresh(ctx context.Context) error {
 			last = err
 			continue
 		}
-		c.mu.RLock()
-		version := c.version
-		c.mu.RUnlock()
-		if _, err = c.request(ctx, s, message.GET_META, 0, []byte(version)); err != nil {
+		c.mu.Lock()
+		if c.metadataSource != addr {
+			c.metadataSource = addr
+			c.cursor = message.MetadataCursor{}
+		}
+		cursor := c.cursor
+		c.mu.Unlock()
+		if _, err = c.request(ctx, s, message.GET_META, 0, cursor.Encode()); err != nil {
 			last = err
 			continue
 		}

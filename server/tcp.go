@@ -103,6 +103,9 @@ func (s *Server) ListenTCP(ctx context.Context) error {
 type controlSession struct {
 	conn    *net.TCPConn
 	writeMu sync.Mutex
+	metaMu  sync.Mutex
+	cursor  message.MetadataCursor
+	active  bool
 }
 
 func (session *controlSession) send(op message.Operation, topic uint16, payload []byte) error {
@@ -116,15 +119,31 @@ func (session *controlSession) sendLocked(op message.Operation, topic uint16, pa
 	}
 	return message.WriteControlMessage(session.conn, message.NewControlMessage(op, topic, payload))
 }
-func (session *controlSession) metadata(op message.Operation, table message.RouteTable) error {
-	data := table.Encode()
+
+// syncMetadata serializes GET_META and push batches, including journal sampling.
+// The session starts pushing only after an explicit metadata request.
+func (session *controlSession) syncMetadata(s *Server, op message.Operation, from message.MetadataCursor) error {
+	session.metaMu.Lock()
+	defer session.metaMu.Unlock()
+	if op == message.UPD_META {
+		if !session.active {
+			return nil
+		}
+		from = session.cursor
+	}
+	batch := s.RouteChanges(from)
+	if op == message.UPD_META && batch.Cursor == from {
+		return nil
+	}
+	data := batch.Encode()
+	version := message.RouteBatchID(data)
 	session.writeMu.Lock()
 	defer session.writeMu.Unlock()
 	for offset := 0; offset < len(data); {
 		end := min(len(data), offset+consts.MAX_CONTROL_PAYLOAD_SIZE)
 		var encoded []byte
 		for {
-			encoded = (message.RoutePage{Version: table.Version, Offset: uint64(offset), Data: data[offset:end], Done: end == len(data)}).Encode()
+			encoded = (message.RoutePage{Version: version, Offset: uint64(offset), Data: data[offset:end], Done: end == len(data)}).Encode()
 			if len(encoded) <= consts.MAX_CONTROL_PAYLOAD_SIZE {
 				break
 			}
@@ -135,6 +154,7 @@ func (session *controlSession) metadata(op message.Operation, table message.Rout
 		}
 		offset = end
 	}
+	session.cursor, session.active = batch.Cursor, true
 	return nil
 }
 
@@ -191,18 +211,23 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 					result = []byte{0}
 				}
 			case message.GET_META:
-				table := s.RoutingTable()
-				if string(req.Payload) == table.Version {
-					if session.send(message.GET_META, 0, (message.RoutePage{Version: table.Version, Done: true, Unchanged: true}).Encode()) != nil {
-						return
-					}
-					continue
+				cursor, err := message.DecodeMetadataCursor(req.Payload)
+				if err != nil {
+					return
 				}
-				if session.metadata(message.GET_META, table) != nil {
+				if session.syncMetadata(s, message.GET_META, cursor) != nil {
 					return
 				}
 				continue
 			case message.UPD_META:
+				// TCP orders batches; GET_META repairs a client history gap.
+				cursor, err := message.DecodeMetadataCursor(req.Payload)
+				session.metaMu.Lock()
+				valid := err == nil && cursor.Valid() && cursor.SameHistory(session.cursor) && cursor.Revision <= session.cursor.Revision
+				session.metaMu.Unlock()
+				if !valid {
+					return
+				}
 				continue
 			case message.ADD:
 				if !utf8.Valid(req.Payload) || len(req.Payload) == 0 {
@@ -251,19 +276,14 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 				defer notifier.Done()
 				ticker := time.NewTicker(100 * time.Millisecond)
 				defer ticker.Stop()
-				version := ""
 				for {
 					select {
 					case <-clientCtx.Done():
 						return
 					case <-ticker.C:
-						table := s.RoutingTable()
-						if table.Version != version {
-							if session.metadata(message.UPD_META, table) != nil {
-								conn.Close()
-								return
-							}
-							version = table.Version
+						if session.syncMetadata(s, message.UPD_META, message.MetadataCursor{}) != nil {
+							conn.Close()
+							return
 						}
 					}
 				}

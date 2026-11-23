@@ -3,7 +3,6 @@ package server
 import (
 	"crypto/sha256"
 	"dash/message"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -217,9 +216,5 @@ func (s *Server) RoutingTable() message.RouteTable {
 		})
 		table.Routes = append(table.Routes, options[0])
 	}
-	slices.SortFunc(table.Routes, func(a, b message.TopicRoute) int { return strings.Compare(a.LogicalID, b.LogicalID) })
-	slices.SortFunc(table.Brokers, func(a, b message.BrokerEndpoint) int { return int(a.ID) - int(b.ID) })
-	hash := sha256.Sum256(table.Encode())
-	table.Version = hex.EncodeToString(hash[:8])
-	return table
+	return message.NormalizeRoutes(table)
 }

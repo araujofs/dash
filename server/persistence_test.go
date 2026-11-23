@@ -155,7 +155,7 @@ func TestReplicaAcknowledgesOnlyDurableFacts(t *testing.T) {
 	replica := NewMetadataReplica(1)
 	replica.beforeInstall = s.rememberMetadata
 	topic := TopicMetadata{ID: 1, Name: "orders", LogicalID: "key", HomeBrokerID: 1, OwnerName: "owner"}
-	cursor := MetadataCursor{Generation: "original", Revision: 1}
+	cursor := MetadataCursor{Origin: 1, Generation: "original", Revision: 1}
 	if err := replica.InstallSnapshot(BrokerMetadata{ID: 1, KnownTopics: []TopicMetadata{topic}}, cursor); err != nil {
 		t.Fatal(err)
 	}

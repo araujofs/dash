@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"crypto/rand"
+	"dash/message"
 	"encoding/gob"
 	"fmt"
 	"slices"
@@ -31,10 +32,7 @@ type BrokerMetadata struct {
 }
 
 // MetadataCursor identifies the last completely applied revision of one origin.
-type MetadataCursor struct {
-	Generation string
-	Revision   uint64
-}
+type MetadataCursor = message.MetadataCursor
 
 type MetadataEventKind uint8
 
@@ -281,17 +279,17 @@ func (s *MetadataStore) Snapshot() (BrokerMetadata, MetadataCursor) {
 	slices.SortFunc(broker.KnownTopics, func(a, b TopicMetadata) int { return strings.Compare(a.LogicalID, b.LogicalID) })
 	slices.SortFunc(broker.RemovedTopics, func(a, b TopicMetadata) int { return strings.Compare(a.LogicalID, b.LogicalID) })
 	slices.SortFunc(broker.Topics, func(a, b TopicMetadata) int { return int(a.ID) - int(b.ID) })
-	return broker, MetadataCursor{Generation: s.generation, Revision: s.revision}
+	return broker, MetadataCursor{Origin: s.broker.ID, Generation: s.generation, Revision: s.revision}
 }
 
 func (s *MetadataStore) Cursor() MetadataCursor {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return MetadataCursor{Generation: s.generation, Revision: s.revision}
+	return MetadataCursor{Origin: s.broker.ID, Generation: s.generation, Revision: s.revision}
 }
 
 func (s *MetadataStore) canReplayLocked(cursor MetadataCursor) bool {
-	return cursor.Generation == s.generation && cursor.Revision <= s.revision &&
+	return cursor.Origin == s.broker.ID && cursor.Generation == s.generation && cursor.Revision <= s.revision &&
 		(cursor.Revision == s.revision || len(s.history) > 0 && s.history[0].event.Revision <= cursor.Revision+1)
 }
 
@@ -497,7 +495,7 @@ func (r *MetadataReplica) Apply(chunk MetadataChunk) (MetadataAck, error) {
 		broker.Topics = append(broker.Topics, topic)
 	}
 	slices.SortFunc(broker.Topics, func(a, b TopicMetadata) int { return int(a.ID) - int(b.ID) })
-	if err := r.installLocked(broker, MetadataCursor{Generation: chunk.Generation, Revision: chunk.Through}); err != nil {
+	if err := r.installLocked(broker, MetadataCursor{Origin: r.id, Generation: chunk.Generation, Revision: chunk.Through}); err != nil {
 		return ack, err
 	}
 	ack.Cursor = r.cursor
@@ -520,7 +518,10 @@ func (r *MetadataReplica) installLocked(broker BrokerMetadata, cursor MetadataCu
 func (r *MetadataReplica) InstallSnapshot(broker BrokerMetadata, cursor MetadataCursor) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if broker.ID != r.id || cursor.Generation == "" || r.retired[cursor.Generation] {
+	if cursor.Origin == 0 {
+		cursor.Origin = r.id
+	}
+	if cursor.Origin != r.id || broker.ID != r.id || cursor.Generation == "" || r.retired[cursor.Generation] {
 		return fmt.Errorf("snapshot de origem ou geração inválida")
 	}
 	if cursor.Generation == r.cursor.Generation && cursor.Revision <= r.cursor.Revision {

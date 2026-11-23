@@ -1,7 +1,9 @@
 syntax = "proto3";
 package dash.message;
 
-// Wire contracts for GET_META/UPD_META. Each control payload is one RoutePage.
+// GET_META requests and UPD_META acknowledgments carry MetadataCursor.
+// Responses carry RoutePage fragments of one encoded RouteBatch.
+// RoutePage.version identifies the batch; RouteTable.version hashes its final table.
 message TopicRoute {
   string logical_id = 1;
   string name = 2;
@@ -24,4 +26,18 @@ message RoutePage {
   bytes data = 3;
   bool done = 4;
   bool unchanged = 5;
+}
+
+message MetadataCursor {
+  uint32 origin = 1;
+  string generation = 2;
+  uint64 revision = 3;
+}
+message RouteBatch {
+  MetadataCursor cursor = 1;
+  uint64 after = 2;
+  bool snapshot = 3;
+  RouteTable table = 4;
+  repeated string removed_routes = 5;
+  repeated uint32 removed_brokers = 6;
 }

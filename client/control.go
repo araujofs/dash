@@ -3,11 +3,14 @@ package client
 import (
 	"context"
 	"dash/message"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
 	"time"
 )
+
+var errInactiveMetadataSource = errors.New("inactive metadata source")
 
 type controlConnection struct {
 	conn       net.Conn
@@ -20,11 +23,11 @@ type controlConnection struct {
 	expected   message.Operation
 	done       chan struct{}
 	once       sync.Once
-	onMetadata func(message.RouteTable)
+	onMetadata func(message.RouteBatch) error
 	onFailure  func()
 }
 
-func newControlConnection(conn net.Conn, onMetadata func(message.RouteTable), onFailure func()) *controlConnection {
+func newControlConnection(conn net.Conn, onMetadata func(message.RouteBatch) error, onFailure func()) *controlConnection {
 	s := &controlConnection{conn: conn, done: make(chan struct{}), onMetadata: onMetadata, onFailure: onFailure}
 	go s.read()
 	return s
@@ -109,13 +112,7 @@ func (s *controlConnection) read() {
 		if err != nil {
 			return
 		}
-		if page.Unchanged {
-			if msg.Operation != message.GET_META || !page.Done || len(page.Data) != 0 {
-				return
-			}
-			s.deliver(msg)
-			continue
-		}
+
 		if page.Offset == 0 {
 			assemblers[msg.Operation] = &assembly{version: page.Version}
 		}
@@ -123,20 +120,31 @@ func (s *controlConnection) read() {
 		if a == nil || a.version != page.Version || page.Offset != uint64(len(a.data)) {
 			return
 		}
+		if len(a.data)+len(page.Data) > 64*1024*1024 || len(page.Data) == 0 {
+			return
+		}
 		a.data = append(a.data, page.Data...)
 		if page.Done {
-			table, err := message.DecodeRouteTable(a.data)
-			if err != nil || table.Version != page.Version {
+			batch, err := message.DecodeRouteBatch(a.data)
+			if err != nil || message.RouteBatchID(a.data) != page.Version {
 				return
 			}
-			s.onMetadata(table)
+			accepted := true
+			if s.onMetadata != nil {
+				if err := s.onMetadata(batch); err != nil {
+					if !errors.Is(err, errInactiveMetadataSource) {
+						return
+					}
+					accepted = false
+				}
+			}
 			delete(assemblers, msg.Operation)
 			if msg.Operation == message.GET_META {
 				s.deliver(msg)
-			} else {
+			} else if accepted {
 				s.writeMu.Lock()
 				s.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-				err := message.WriteControlMessage(s.conn, message.NewControlMessage(message.UPD_META, 0, []byte{0}))
+				err := message.WriteControlMessage(s.conn, message.NewControlMessage(message.UPD_META, 0, batch.Cursor.Encode()))
 				s.writeMu.Unlock()
 				if err != nil {
 					return

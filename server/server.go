@@ -33,6 +33,8 @@ type Server struct {
 	rpcState        *brokerRuntime
 	rpcRunning      bool
 	tcpRunning      bool
+	RouteSync       RouteSyncConfig // Configure before starting services.
+	routeHistory    routeHistory
 }
 
 // NewServer creates a server with a nonzero ID that must be unique in the cluster.
