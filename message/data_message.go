@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// adicionar protobuf depois
+// TODO: Add Protobuf support.
 type DataMessage struct {
 	Operation Operation
 	Topic     uint16
@@ -26,7 +26,7 @@ func NewMessage(operation Operation, topic uint16, clientID uint64, payload stri
 
 func DecodeDataMessage(bytes []byte) (*DataMessage, error) {
 	if len(bytes) < consts.HEADERS_SIZE {
-		return nil, fmt.Errorf("mensagem de dados incompleta")
+		return nil, fmt.Errorf("incomplete data message")
 	}
 	operation, err := NewOperation(bytes[0])
 	if err != nil {
@@ -40,11 +40,11 @@ func DecodeDataMessage(bytes []byte) (*DataMessage, error) {
 	name := ""
 	if operation == FORWARDING {
 		if len(bytes) < consts.FORWARDING_HEADERS_SIZE {
-			return nil, fmt.Errorf("cabeçalho de encaminhamento incompleto")
+			return nil, fmt.Errorf("incomplete forwarding header")
 		}
 		payloadStart = consts.FORWARDING_HEADERS_SIZE + int(bytes[consts.HEADERS_SIZE])
 		if len(bytes) < payloadStart {
-			return nil, fmt.Errorf("nome do cliente incompleto na mensagem de encaminhamento")
+			return nil, fmt.Errorf("incomplete client name in forwarding message")
 		}
 		name = string(bytes[consts.FORWARDING_HEADERS_SIZE:payloadStart])
 	}
@@ -72,7 +72,7 @@ func (d DataMessage) Encode() []byte {
 		copy(bytes[consts.FORWARDING_HEADERS_SIZE:headersSize], d.Name)
 	}
 
-	// capa no limite do slice bytes, já trunca
+	// The destination slice limits the number of payload bytes copied.
 	copy(bytes[headersSize:], d.Payload)
 
 	return bytes

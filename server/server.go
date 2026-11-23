@@ -38,7 +38,7 @@ type Server struct {
 // NewServer creates a server with a nonzero ID that must be unique in the cluster.
 func NewServer(id uint16, tcpPort int) (*Server, error) {
 	if id == 0 {
-		return nil, fmt.Errorf("id do servidor não pode ser zero")
+		return nil, fmt.Errorf("server ID must be nonzero")
 	}
 
 	udpConfig := [consts.UDP_PORTS]*UdpInfo{}
@@ -110,18 +110,18 @@ func (s *Server) AddClient(client *Client) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if client == nil {
-		return fmt.Errorf("cliente não pode ser nulo")
+		return fmt.Errorf("client must not be nil")
 	}
 
 	if client.Name == "" {
-		return fmt.Errorf("nome do cliente não pode ser vazio")
+		return fmt.Errorf("client name must not be empty")
 	}
 	if len(client.Name) > consts.MAX_CLIENT_NAME_SIZE {
-		return fmt.Errorf("nome do cliente excede %d bytes", consts.MAX_CLIENT_NAME_SIZE)
+		return fmt.Errorf("client name exceeds %d bytes", consts.MAX_CLIENT_NAME_SIZE)
 	}
 
 	if _, exists := s.Clients[client.Name]; exists {
-		return fmt.Errorf("cliente de nome %s já existe", client.Name)
+		return fmt.Errorf("client named %s already exists", client.Name)
 	}
 
 	if s.ClientSeq == nil {
@@ -156,7 +156,7 @@ func (s *Server) removeClient(name string, expected *Client) error {
 	client, exists := s.Clients[name]
 	if !exists || expected != nil && client != expected {
 		s.mu.Unlock()
-		return fmt.Errorf("cliente de nome %s não existe", name)
+		return fmt.Errorf("client named %s does not exist", name)
 	}
 
 	delete(s.Clients, name)
@@ -187,7 +187,7 @@ func (s *Server) AddTopic(name string, client *Client) error {
 	defer s.mu.Unlock()
 	_, exists := s.Topics[name]
 	if exists {
-		return fmt.Errorf("tópico de nome %s já existe", name)
+		return fmt.Errorf("topic named %s already exists", name)
 	}
 
 	if s.TopicSeq == nil {
@@ -223,14 +223,14 @@ func (s *Server) RemoveTopic(name string, client *Client) error {
 	defer s.mu.Unlock()
 	toRemove, exists := s.Topics[name]
 	if !exists {
-		return fmt.Errorf("tópico de nome %s não existe", name)
+		return fmt.Errorf("topic named %s does not exist", name)
 	}
 
 	if client != toRemove.Owner && (client == nil || client.Name != toRemove.OwnerName) {
 		if client == nil {
-			return fmt.Errorf("cliente não informado")
+			return fmt.Errorf("missing client")
 		}
-		return fmt.Errorf("tópico de nome %s não pertence ao cliente %s", name, client.Name)
+		return fmt.Errorf("topic named %s does not belong to client %s", name, client.Name)
 	}
 
 	metadata := s.metadataLocked()
@@ -248,15 +248,15 @@ func (s *Server) AddClientToTopic(topicName, clientName string) error {
 	defer s.mu.Unlock()
 	topic, exists := s.Topics[topicName]
 	if !exists {
-		return fmt.Errorf("tópico de nome %s não existe", topicName)
+		return fmt.Errorf("topic named %s does not exist", topicName)
 	}
 	client, exists := s.Clients[clientName]
 	if !exists {
-		return fmt.Errorf("cliente de nome %s não existe", clientName)
+		return fmt.Errorf("client named %s does not exist", clientName)
 	}
 	for _, subscriber := range topic.Clients {
 		if subscriber == client {
-			return fmt.Errorf("cliente de nome %s já está inscrito no tópico %s", clientName, topicName)
+			return fmt.Errorf("client named %s is already subscribed to topic %s", clientName, topicName)
 		}
 	}
 	topic.Clients = append(topic.Clients, client)
@@ -268,11 +268,11 @@ func (s *Server) RemoveClientFromTopic(topicName, clientName string) error {
 	defer s.mu.Unlock()
 	topic, exists := s.Topics[topicName]
 	if !exists {
-		return fmt.Errorf("tópico de nome %s não existe", topicName)
+		return fmt.Errorf("topic named %s does not exist", topicName)
 	}
 	client, exists := s.Clients[clientName]
 	if !exists {
-		return fmt.Errorf("cliente de nome %s não existe", clientName)
+		return fmt.Errorf("client named %s does not exist", clientName)
 	}
 	for i, subscriber := range topic.Clients {
 		if subscriber == client {
@@ -280,5 +280,5 @@ func (s *Server) RemoveClientFromTopic(topicName, clientName string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("cliente de nome %s não está inscrito no tópico %s", clientName, topicName)
+	return fmt.Errorf("client named %s is not subscribed to topic %s", clientName, topicName)
 }

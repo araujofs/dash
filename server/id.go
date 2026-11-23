@@ -16,10 +16,10 @@ func NewIDSequence[ID ~uint16 | ~uint64](maxID ID) *IDSequence[ID] {
 // Next returns and reserves the next available ID.
 func (s *IDSequence[ID]) Next() (ID, error) {
 	if s.maxID == 0 {
-		return 0, fmt.Errorf("limite de identificadores não pode ser zero")
+		return 0, fmt.Errorf("ID limit must be greater than zero")
 	}
 	if uint64(len(s.usedIDs)) >= uint64(s.maxID) {
-		return 0, fmt.Errorf("limite de %d identificadores atingido", s.maxID)
+		return 0, fmt.Errorf("ID limit of %d reached", s.maxID)
 	}
 
 	id := s.current
@@ -39,7 +39,7 @@ func (s *IDSequence[ID]) Next() (ID, error) {
 			return id, nil
 		}
 	}
-	return 0, fmt.Errorf("nenhum identificador disponível")
+	return 0, fmt.Errorf("no IDs available")
 }
 
 // Release makes an ID available for future allocations.

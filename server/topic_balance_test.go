@@ -91,7 +91,7 @@ func TestClientDistributesNewTopicsAcrossBrokers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("receive from %q: %v", route.Name, err)
 		}
-		if msg.Topic != route.TopicID || msg.Payload != route.Name || msg.Name != publisher.Nome {
+		if msg.Topic != route.TopicID || msg.Payload != route.Name || msg.Name != publisher.Name {
 			t.Fatalf("unexpected delivery from %q: %+v", route.Name, msg)
 		}
 	}

@@ -73,12 +73,12 @@ func (c *Client) startUDPWorker(ctx context.Context, conn *net.UDPConn, workers 
 // HandleMessages drains the client's buffer and sends messages over UDP.
 func (c *Client) HandleMessages(ctx context.Context, conn *net.UDPConn) error {
 	if conn == nil {
-		return fmt.Errorf("conexão ou endereço UDP ausente para cliente %s", c.Name)
+		return fmt.Errorf("missing UDP connection or address for client %s", c.Name)
 	}
 	c.mu.Lock()
 	if c.UdpAddr == nil {
 		c.mu.Unlock()
-		return fmt.Errorf("endereço UDP ausente para cliente %s", c.Name)
+		return fmt.Errorf("missing UDP address for client %s", c.Name)
 	}
 	if c.Buffer == nil {
 		c.Buffer = &buffer.Buffer[message.DataMessage]{}
@@ -114,7 +114,7 @@ func (c *Client) HandleMessages(ctx context.Context, conn *net.UDPConn) error {
 			continue
 		}
 		if _, err := conn.WriteToUDP(item.Value().Encode(), addr); err != nil {
-			return fmt.Errorf("enviar mensagem para cliente %s: %w", c.Name, err)
+			return fmt.Errorf("send message to client %s: %w", c.Name, err)
 		}
 	}
 }

@@ -123,7 +123,7 @@ type BrokerRPC struct{ runtime *brokerRuntime }
 func (b *BrokerRPC) peer(id uint16) (*rpcPeer, error) {
 	p := b.runtime.peers[id]
 	if p == nil {
-		return nil, fmt.Errorf("broker %d não configurado", id)
+		return nil, fmt.Errorf("broker %d is not configured", id)
 	}
 	return p, nil
 }
@@ -153,7 +153,7 @@ func (b *BrokerRPC) ApplyChanges(req ApplyChangesRequest, reply *MetadataAck) er
 		return err
 	}
 	if len(encodeMetadata(req.Chunk)) > MetadataBatchBytes {
-		return fmt.Errorf("lote de metadata excede 16 KiB")
+		return fmt.Errorf("metadata batch exceeds 16 KiB")
 	}
 	*reply, err = p.replica.Apply(req.Chunk)
 	if reply.NeedSnapshot {
@@ -197,7 +197,7 @@ func (b *BrokerRPC) ReadSnapshot(req SnapshotRequest, reply *SnapshotChunk) erro
 		return nil
 	}
 	if req.Offset < 0 || req.Offset > len(session.data) {
-		return fmt.Errorf("posição inválida no snapshot")
+		return fmt.Errorf("invalid snapshot offset")
 	}
 	session.lastRead = time.Now()
 	chunk := SnapshotChunk{ID: req.ID, Offset: req.Offset}
@@ -273,7 +273,7 @@ func (s *Server) ClusterMetadata() []BrokerStatus {
 
 func normalizeRPCConfig(id uint16, config RPCConfig) (RPCConfig, error) {
 	if id == 0 {
-		return config, fmt.Errorf("ID do broker não pode ser zero")
+		return config, fmt.Errorf("broker ID must be nonzero")
 	}
 	if config.ListenAddr == "" {
 		config.ListenAddr = "127.0.0.1:0"
@@ -300,18 +300,18 @@ func normalizeRPCConfig(id uint16, config RPCConfig) (RPCConfig, error) {
 		config.HistoryBytes = 4 * 1024 * 1024
 	}
 	if config.SyncInterval < 0 || config.Timeout < 0 || config.SnapshotTTL < 0 || config.HistoryEvents < 0 || config.HistoryBytes < 0 || config.FailoverAfter < 0 || config.FailoverInterval < 0 {
-		return config, fmt.Errorf("limites RPC devem ser positivos")
+		return config, fmt.Errorf("RPC limits must be positive")
 	}
 	config.Peers = slices.Clone(config.Peers)
 	ids, addresses := make(map[uint16]bool), make(map[string]bool)
 	for _, peer := range config.Peers {
 		if peer.ID == 0 || peer.ID == id || ids[peer.ID] || addresses[peer.RPCAddr] {
-			return config, fmt.Errorf("peer inválido ou duplicado: %d", peer.ID)
+			return config, fmt.Errorf("invalid or duplicate peer ID: %d", peer.ID)
 		}
 		host, port, err := net.SplitHostPort(peer.RPCAddr)
 		portNumber, portErr := strconv.Atoi(port)
 		if err != nil || host == "" || portErr != nil || portNumber < 1 || portNumber > 65535 {
-			return config, fmt.Errorf("endereço RPC de peer inválido: %s", peer.RPCAddr)
+			return config, fmt.Errorf("invalid peer RPC address: %s", peer.RPCAddr)
 		}
 		ids[peer.ID], addresses[peer.RPCAddr] = true, true
 	}
@@ -322,22 +322,22 @@ func rpcAdvertiseAddress(listener net.Listener, configured string) (string, erro
 	actual := listener.Addr().(*net.TCPAddr)
 	if configured == "" {
 		if actual.IP.IsUnspecified() {
-			return "", fmt.Errorf("escuta genérica exige AdvertiseAddr explícito")
+			return "", fmt.Errorf("wildcard listen address requires an explicit AdvertiseAddr")
 		}
 		return actual.String(), nil
 	}
 	host, port, err := net.SplitHostPort(configured)
 	if err != nil || host == "" {
-		return "", fmt.Errorf("AdvertiseAddr inválido")
+		return "", fmt.Errorf("invalid AdvertiseAddr")
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-		return "", fmt.Errorf("AdvertiseAddr não pode ser genérico")
+		return "", fmt.Errorf("AdvertiseAddr cannot be a wildcard address")
 	}
 	if port == "0" {
 		port = strconv.Itoa(actual.Port)
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-		return "", fmt.Errorf("porta anunciada inválida")
+		return "", fmt.Errorf("invalid advertised port")
 	}
 	return net.JoinHostPort(host, port), nil
 }
@@ -375,7 +375,7 @@ func (s *Server) serveRPC(ctx context.Context, listener net.Listener, config RPC
 	s.mu.Lock()
 	if s.rpcRunning {
 		s.mu.Unlock()
-		return fmt.Errorf("servidor já está escutando RPC")
+		return fmt.Errorf("server is already listening for RPC")
 	}
 	store := s.metadataLocked()
 	store.mu.Lock()
@@ -532,7 +532,7 @@ func (r *brokerRuntime) syncRound(ctx context.Context, peer *rpcPeer) error {
 		return err
 	}
 	if identity.ID != peer.config.ID || identity.Cursor.Generation == "" {
-		return fmt.Errorf("identidade RPC divergente")
+		return fmt.Errorf("RPC identity mismatch")
 	}
 	if err := r.pullChanges(ctx, peer, identity.Cursor); err != nil {
 		return err
@@ -559,7 +559,7 @@ func (r *brokerRuntime) syncRound(ctx context.Context, peer *rpcPeer) error {
 		} else if ack.Offset > offset {
 			through, offset = chunk.Through, ack.Offset
 		} else {
-			return fmt.Errorf("confirmação de metadata sem progresso")
+			return fmt.Errorf("metadata acknowledgment made no progress")
 		}
 	}
 	return ctx.Err()
@@ -576,10 +576,10 @@ func (r *brokerRuntime) pullChanges(ctx context.Context, peer *rpcPeer, identity
 			return err
 		}
 		if chunk.Generation != identity.Generation {
-			return fmt.Errorf("geração mudou durante sincronização")
+			return fmt.Errorf("metadata generation changed during synchronization")
 		}
 		if len(encodeMetadata(chunk)) > MetadataBatchBytes {
-			return fmt.Errorf("lote RPC excede 16 KiB")
+			return fmt.Errorf("RPC batch exceeds 16 KiB")
 		}
 		if chunk.NeedSnapshot {
 			if err := r.pullSnapshot(ctx, peer, identity.Generation); err != nil {
@@ -613,7 +613,7 @@ func (r *brokerRuntime) pullChanges(ctx context.Context, peer *rpcPeer, identity
 	return ctx.Err()
 }
 
-var errSnapshotExpired = errors.New("snapshot expirou; nova tentativa no próximo ciclo")
+var errSnapshotExpired = errors.New("snapshot expired, retry on the next sync cycle")
 
 func (r *brokerRuntime) pullSnapshot(ctx context.Context, peer *rpcPeer, generation string) error {
 	var info SnapshotInfo
@@ -621,7 +621,7 @@ func (r *brokerRuntime) pullSnapshot(ctx context.Context, peer *rpcPeer, generat
 		return err
 	}
 	if info.Cursor.Generation != generation || info.ID == "" || info.Size < 0 {
-		return fmt.Errorf("descritor de snapshot inválido")
+		return fmt.Errorf("invalid snapshot descriptor")
 	}
 	var data []byte
 	for ctx.Err() == nil {
@@ -633,15 +633,15 @@ func (r *brokerRuntime) pullSnapshot(ctx context.Context, peer *rpcPeer, generat
 			return errSnapshotExpired
 		}
 		if chunk.ID != info.ID || chunk.Offset != len(data) || len(chunk.Data) == 0 || len(encodeMetadata(chunk)) > MetadataBatchBytes {
-			return fmt.Errorf("página de snapshot inválida")
+			return fmt.Errorf("invalid snapshot page")
 		}
 		data = append(data, chunk.Data...)
 		if len(data) > info.Size {
-			return fmt.Errorf("snapshot excede tamanho declarado")
+			return fmt.Errorf("snapshot exceeds its declared size")
 		}
 		if chunk.Done {
 			if len(data) != info.Size {
-				return fmt.Errorf("snapshot incompleto")
+				return fmt.Errorf("incomplete snapshot")
 			}
 			var metadata BrokerMetadata
 			if err := decodeMetadata(data, &metadata); err != nil {

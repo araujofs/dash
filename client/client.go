@@ -14,9 +14,9 @@ import (
 )
 
 type Broker struct {
-	ID          uint16
-	EnderecoTCP string
-	EnderecoUDP string
+	ID      uint16
+	TCPAddr string
+	UDPAddr string
 }
 type broker = Broker
 type subscriptionBinding struct {
@@ -27,9 +27,9 @@ type subscriptionBinding struct {
 // Client tracks logical topics and reconnects directly to their current owner.
 // UDP sends are best effort; reconnection never replays publications.
 type Client struct {
-	Nome          string
+	Name          string
 	Bootstrap     Broker
-	ConexaoUDP    *net.UDPConn
+	UDPConn       *net.UDPConn
 	RetryInterval time.Duration
 	Timeout       time.Duration
 	mu            sync.RWMutex
@@ -50,19 +50,19 @@ type Client struct {
 }
 
 func NewClient(name string, bootstrap Broker) *Client {
-	c := New(name, []string{bootstrap.EnderecoTCP})
+	c := New(name, []string{bootstrap.TCPAddr})
 	c.Bootstrap = bootstrap
 	return c
 }
 func New(name string, seeds []string) *Client {
-	c := &Client{Nome: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]bool), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
+	c := &Client{Name: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]bool), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
 	for _, addr := range seeds {
 		if addr != "" {
 			c.seeds[addr] = true
 		}
 	}
 	if len(seeds) > 0 {
-		c.Bootstrap.EnderecoTCP = seeds[0]
+		c.Bootstrap.TCPAddr = seeds[0]
 	}
 	return c
 }
@@ -78,10 +78,10 @@ func (c *Client) orderAddresses(addresses []string) {
 		if a == b {
 			return 0
 		}
-		if a == c.Bootstrap.EnderecoTCP {
+		if a == c.Bootstrap.TCPAddr {
 			return -1
 		}
-		if b == c.Bootstrap.EnderecoTCP {
+		if b == c.Bootstrap.TCPAddr {
 			return 1
 		}
 		if a < b {
@@ -123,7 +123,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	c.mu.Lock()
-	c.ConexaoUDP = udp
+	c.UDPConn = udp
 	c.closing = false
 	c.cancel = cancel
 	c.done = make(chan struct{})
@@ -161,14 +161,13 @@ func (c *Client) Connect(ctx context.Context) error {
 	}()
 	return nil
 }
-func (c *Client) Conectar() error { return c.Connect(context.Background()) }
 func (c *Client) closeResources() {
 	c.mu.Lock()
 	c.closing = true
 	sessions := c.sessions
 	c.sessions = make(map[string]*controlConnection)
-	udp := c.ConexaoUDP
-	c.ConexaoUDP = nil
+	udp := c.UDPConn
+	c.UDPConn = nil
 	c.mu.Unlock()
 	for _, s := range sessions {
 		s.close()
@@ -194,7 +193,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 	c.connectMu.Lock()
 	defer c.connectMu.Unlock()
 	c.mu.RLock()
-	existing, udp, closing := c.sessions[address], c.ConexaoUDP, c.closing
+	existing, udp, closing := c.sessions[address], c.UDPConn, c.closing
 	c.mu.RUnlock()
 	if closing {
 		return nil, fmt.Errorf("client closed")
@@ -217,7 +216,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 	}
 	s := newControlConnection(conn, c.acceptRoutes, c.notify)
 	s.address = address
-	reply, err := s.request(callCtx, message.NewControlMessage(message.IDENTIFY, 0, []byte(c.Nome)))
+	reply, err := s.request(callCtx, message.NewControlMessage(message.IDENTIFY, 0, []byte(c.Name)))
 	if err == nil {
 		err = responseError(reply)
 		if err == nil {
@@ -451,7 +450,7 @@ func (c *Client) Publish(ctx context.Context, topic, payload string) error {
 		return err
 	}
 	c.mu.RLock()
-	udp := c.ConexaoUDP
+	udp := c.UDPConn
 	c.mu.RUnlock()
 	if udp == nil {
 		return fmt.Errorf("UDP socket is not connected")
@@ -461,7 +460,7 @@ func (c *Client) Publish(ctx context.Context, topic, payload string) error {
 }
 func (c *Client) Receive(ctx context.Context) (*message.DataMessage, error) {
 	c.mu.RLock()
-	udp := c.ConexaoUDP
+	udp := c.UDPConn
 	c.mu.RUnlock()
 	if udp == nil {
 		return nil, fmt.Errorf("UDP socket is not connected")
@@ -564,8 +563,3 @@ func (c *Client) DeleteTopic(ctx context.Context, topic string) error {
 	}
 	return c.Recover(ctx)
 }
-func (c *Client) Inscrever(topic string) error { return c.Subscribe(context.Background(), topic) }
-func (c *Client) Publicar(topic, payload string) error {
-	return c.Publish(context.Background(), topic, payload)
-}
-func (c *Client) Publciar(topic, payload string) error { return c.Publicar(topic, payload) }

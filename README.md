@@ -51,13 +51,13 @@ if err != nil {
 if err := c.Subscribe(ctx, logicalID); err != nil {
     return err
 }
-if err := c.Publish(ctx, logicalID, "conteúdo"); err != nil {
+if err := c.Publish(ctx, logicalID, "message"); err != nil {
     return err
 }
 msg, err := c.Receive(ctx)
 ```
 
-Use um contexto que permaneça válido enquanto o cliente estiver em execução. `RetryInterval` (padrão 250 ms) e `Timeout` (2 s) podem ser configurados antes de `Connect`. `NewClient(nome, client.Broker{EnderecoTCP: ...})` e `Conectar` são alternativas para inicialização legada.
+Use um contexto que permaneça válido enquanto o cliente estiver em execução. `RetryInterval` (padrão 250 ms) e `Timeout` (2 s) podem ser configurados antes de `Connect`. Para um único endereço de bootstrap, também é possível usar `client.NewClient(name, client.Broker{TCPAddr: addr})` e chamar `Connect(ctx)`.
 
 - O cliente aprende os endereços dos brokers pela tabela de rotas e mantém uma sessão/ID de cliente por destino.
 - O ID lógico permanece igual após transferência; ID local e endereços podem mudar. `Resolve(logicalID)` retorna a rota atual e `Routes()` retorna cópias das rotas conhecidas. Nomes ambíguos exigem uso do ID lógico.
@@ -102,7 +102,7 @@ packet, err := request.Encode()
 if err != nil {
     return err
 }
-// packet pode ser enviado pela conexão TCP.
+// Send packet over the TCP connection.
 ```
 
 `ReadControlMessage` já lê prefixo e corpo com `io.ReadFull` e valida o tamanho antes de alocar o corpo. O decoder do frame completo permanece disponível por compatibilidade. O atendimento TCP, `IDENTIFY` e os demais handlers descritos em [PROTOCOLOS.md](PROTOCOLOS.md) estão implementados.
@@ -134,7 +134,7 @@ func NewMessage(operation Operation, topic uint16, clientID uint64, payload stri
 Exemplo de publicação:
 
 ```go
-msg := message.NewMessage(message.SEND, topicID, clientID, "conteúdo")
+msg := message.NewMessage(message.SEND, topicID, clientID, "message")
 packet := msg.Encode()
 ```
 
