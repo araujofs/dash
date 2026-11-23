@@ -39,6 +39,7 @@ type Client struct {
 	sessions      map[string]*controlConnection
 	seeds         map[string]bool
 	routes        map[string]message.TopicRoute
+	brokers       []message.BrokerEndpoint
 	version       string
 	desired       map[string]bool
 	bindings      map[string]subscriptionBinding
@@ -92,6 +93,7 @@ func (c *Client) acceptRoutes(table message.RouteTable) {
 	c.mu.Lock()
 	c.version = table.Version
 	c.routes = make(map[string]message.TopicRoute, len(table.Routes))
+	c.brokers = slices.Clone(table.Brokers)
 	for _, r := range table.Routes {
 		c.routes[r.LogicalID] = r
 		if r.TCPAddr != "" {
