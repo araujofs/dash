@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"dash/consts"
 	"dash/message"
@@ -484,26 +485,53 @@ func (c *Client) Receive(ctx context.Context) (*message.DataMessage, error) {
 	}
 	return nil, ctx.Err()
 }
+func (c *Client) topicCreationBrokers() []message.BrokerEndpoint {
+	c.mu.RLock()
+	brokers := make([]message.BrokerEndpoint, 0, len(c.brokers))
+	for _, broker := range c.brokers {
+		if broker.Available && broker.TCPAddr != "" {
+			brokers = append(brokers, broker)
+		}
+	}
+	topicCounts := make(map[uint16]int, len(brokers))
+	for _, route := range c.routes {
+		topicCounts[route.BrokerID]++
+	}
+	c.mu.RUnlock()
+
+	slices.SortFunc(brokers, func(a, b message.BrokerEndpoint) int {
+		if byCount := cmp.Compare(topicCounts[a.ID], topicCounts[b.ID]); byCount != 0 {
+			return byCount
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return brokers
+}
+
+func (c *Client) topicCreationSession(ctx context.Context) (*controlConnection, error) {
+	lastErr := fmt.Errorf("nenhum broker disponível para criar tópico")
+	for _, broker := range c.topicCreationBrokers() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		session, err := c.connection(ctx, broker.TCPAddr)
+		if err == nil {
+			return session, nil
+		}
+		lastErr = fmt.Errorf("conectar ao broker %d para criar tópico: %w", broker.ID, err)
+	}
+	return nil, lastErr
+}
+
 func (c *Client) CreateTopic(ctx context.Context, name string) (string, error) {
 	if err := c.Recover(ctx); err != nil {
 		return "", err
 	}
-	c.mu.RLock()
-	addresses := make([]string, 0, len(c.sessions))
-	for addr, s := range c.sessions {
-		if !s.closed() {
-			addresses = append(addresses, addr)
-		}
-	}
-	c.mu.RUnlock()
-	c.orderAddresses(addresses)
-	if len(addresses) == 0 {
-		return "", fmt.Errorf("nenhuma sessão disponível")
-	}
-	s, err := c.connection(ctx, addresses[0])
+	s, err := c.topicCreationSession(ctx)
 	if err != nil {
 		return "", err
 	}
+	// A failed reply can follow a successful ADD, so send it to only one broker.
 	reply, err := c.request(ctx, s, message.ADD, 0, []byte(name))
 	if err == nil {
 		err = responseError(reply)
