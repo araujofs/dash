@@ -1,0 +1,175 @@
+package client
+
+import (
+	"dash/message"
+	"net"
+	"testing"
+)
+
+const testBrokerAddr = "broker-a:9000"
+
+var testTopicRoute = message.TopicRoute{
+	LogicalID: "orders-key", Name: "orders", BrokerID: 1, TopicID: 7, TCPAddr: testBrokerAddr,
+}
+
+func clientWithTestRoute() *Client {
+	c := New("client", []string{testBrokerAddr})
+	c.acceptRoutes(message.RouteTable{
+		Version: "routes-v1",
+		Routes:  []message.TopicRoute{testTopicRoute},
+		Brokers: []message.BrokerEndpoint{{ID: 1, TCPAddr: testBrokerAddr, Available: true}},
+	})
+	return c
+}
+
+// attachTestBroker uses the production framing and returns the requests other
+// than GET_META, which always receives an unchanged response.
+func attachTestBroker(t *testing.T, c *Client, address string, reply []byte) <-chan *message.ControlMessage {
+	t.Helper()
+	local, peer := net.Pipe()
+	session := newControlConnection(local, c.acceptRoutes, nil)
+	session.address = address
+	c.sessions[address] = session
+
+	requests := make(chan *message.ControlMessage, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer peer.Close()
+		for {
+			request, err := message.ReadControlMessage(peer)
+			if err != nil {
+				return
+			}
+			payload := reply
+			if request.Operation == message.GET_META {
+				payload = (message.RoutePage{
+					Version: string(request.Payload), Done: true, Unchanged: true,
+				}).Encode()
+			} else {
+				select {
+				case requests <- request:
+				case <-session.done:
+					return
+				}
+			}
+			response := message.NewControlMessage(request.Operation, request.Topic, payload)
+			if err := message.WriteControlMessage(peer, response); err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		session.close()
+		<-done
+	})
+	return requests
+}
+
+func checkBrokerRequest(t *testing.T, requests <-chan *message.ControlMessage, op message.Operation, topic uint16, payload string) {
+	t.Helper()
+	select {
+	case req := <-requests:
+		if req.Operation != op || req.Topic != topic || string(req.Payload) != payload {
+			t.Fatalf("request = %+v, want operation %d, topic %d and payload %q", req, op, topic, payload)
+		}
+	default:
+		t.Fatalf("broker did not receive operation %d", op)
+	}
+}
+
+func checkOperationError(t *testing.T, err error, want string) {
+	t.Helper()
+	if want == "" {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return
+	}
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+func TestCreateTopic(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		reply   []byte
+		wantKey string
+		wantErr string
+	}{
+		{name: "accepted", reply: append([]byte{0, 0, 7}, "orders-key"...), wantKey: "orders-key"},
+		{name: "rejected", reply: append([]byte{1}, "topic already exists"...), wantErr: "topic already exists"},
+		{name: "invalid reply", reply: []byte{0, 0, 7}, wantErr: "resposta ADD inválida"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := clientWithTestRoute()
+			requests := attachTestBroker(t, c, testBrokerAddr, test.reply)
+			key, err := c.CreateTopic(t.Context(), "orders")
+			checkOperationError(t, err, test.wantErr)
+			if key != test.wantKey {
+				t.Fatalf("logical ID = %q, want %q", key, test.wantKey)
+			}
+			checkBrokerRequest(t, requests, message.ADD, 0, "orders")
+		})
+	}
+}
+
+func TestTopicAndSubscriptionOperations(t *testing.T) {
+	tests := []struct {
+		name string
+		op   message.Operation
+	}{
+		{name: "delete", op: message.DEL},
+		{name: "subscribe", op: message.SUB},
+		{name: "unsubscribe", op: message.UNSUB},
+	}
+	results := []struct {
+		name  string
+		reply []byte
+		err   string
+	}{
+		{name: "accepted", reply: []byte{0}},
+		{name: "rejected", reply: append([]byte{1}, "rejected by broker"...), err: "rejected by broker"},
+	}
+	for _, test := range tests {
+		for _, result := range results {
+			t.Run(test.name+"/"+result.name, func(t *testing.T) {
+				c := clientWithTestRoute()
+				requests := attachTestBroker(t, c, testBrokerAddr, result.reply)
+				key := testTopicRoute.LogicalID
+				wantErr := result.err
+				var err error
+				switch test.op {
+				case message.DEL:
+					err = c.DeleteTopic(t.Context(), key)
+				case message.SUB:
+					err = c.Subscribe(t.Context(), key)
+					if result.err != "" {
+						wantErr = "inscrição pendente de recuperação"
+					}
+					if ready := c.SubscriptionReady(key); ready != (result.err == "") {
+						t.Fatalf("subscription ready = %t after %s SUB", ready, result.name)
+					}
+				case message.UNSUB:
+					c.desired[key] = true
+					c.bindings[key] = subscriptionBinding{session: c.sessions[testBrokerAddr], topic: testTopicRoute.TopicID}
+					err = c.Unsubscribe(t.Context(), key)
+					if c.desired[key] || c.SubscriptionReady(key) {
+						t.Fatal("unsubscribed topic is still wanted or ready")
+					}
+					if err := c.Recover(t.Context()); err != nil {
+						t.Fatalf("recover after unsubscribe: %v", err)
+					}
+				}
+				checkOperationError(t, err, wantErr)
+				checkBrokerRequest(t, requests, test.op, testTopicRoute.TopicID, "")
+				select {
+				case req := <-requests:
+					t.Fatalf("unexpected extra request: %+v", req)
+				default:
+				}
+			})
+		}
+	}
+}
