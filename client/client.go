@@ -6,6 +6,7 @@ import (
 	"dash/consts"
 	"dash/message"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -23,6 +24,8 @@ type subscriptionBinding struct {
 	session *controlConnection
 	topic   uint16
 }
+
+var errAmbiguousTopicName = errors.New("ambiguous topic name, use LogicalID")
 
 // Client tracks logical topics and reconnects directly to their current owner.
 // UDP sends are best effort; reconnection never replays publications.
@@ -44,8 +47,9 @@ type Client struct {
 	brokers        []message.BrokerEndpoint
 	cursor         message.MetadataCursor
 	metadataSource string
-	desired        map[string]bool
+	desired        map[string]string
 	bindings       map[string]subscriptionBinding
+	receiveGate    chan struct{}
 	wake           chan struct{}
 	cancel         context.CancelFunc
 	done           chan struct{}
@@ -57,7 +61,7 @@ func NewClient(name string, bootstrap Broker) *Client {
 	return c
 }
 func New(name string, seeds []string) *Client {
-	c := &Client{Name: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]bool), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
+	c := &Client{Name: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]string), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
 	for _, addr := range seeds {
 		if addr != "" {
 			c.seeds[addr] = true
@@ -172,16 +176,11 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.mu.Unlock()
 	if err := c.Recover(runCtx); err != nil {
 		cancel()
-		c.closeResources()
-		c.mu.Lock()
-		c.cancel = nil
-		c.mu.Unlock()
-		close(done)
+		c.finishConnection(done)
 		return err
 	}
 	go func() {
-		defer close(done)
-		defer c.closeResources()
+		defer c.finishConnection(done)
 		interval := c.RetryInterval
 		if interval <= 0 {
 			interval = 250 * time.Millisecond
@@ -202,11 +201,21 @@ func (c *Client) Connect(ctx context.Context) error {
 	}()
 	return nil
 }
+
+func (c *Client) finishConnection(done chan struct{}) {
+	c.closeResources()
+	c.mu.Lock()
+	c.cancel, c.done = nil, nil
+	close(done)
+	c.mu.Unlock()
+}
+
 func (c *Client) closeResources() {
 	c.mu.Lock()
 	c.closing = true
 	sessions := c.sessions
 	c.sessions = make(map[string]*controlConnection)
+	clear(c.bindings)
 	udp := c.UDPConn
 	c.UDPConn = nil
 	c.mu.Unlock()
@@ -282,7 +291,7 @@ func (c *Client) connection(ctx context.Context, address string) (*controlConnec
 		return nil, err
 	}
 	c.mu.Lock()
-	if c.closing {
+	if c.closing || c.UDPConn != udp {
 		c.mu.Unlock()
 		s.close()
 		return nil, fmt.Errorf("client closed")
@@ -388,7 +397,7 @@ func (c *Client) Recover(ctx context.Context) error {
 			continue
 		}
 		c.mu.Lock()
-		if c.desired[key] {
+		if _, wanted := c.desired[key]; wanted {
 			c.bindings[key] = subscriptionBinding{s, r.TopicID}
 		}
 		c.mu.Unlock()
@@ -401,17 +410,22 @@ func (c *Client) Resolve(topic string) (message.TopicRoute, error) {
 	if r, ok := c.routes[topic]; ok {
 		return r, nil
 	}
+	found, err := c.routeByNameLocked(topic)
+	if err == nil && found.LogicalID == "" {
+		err = fmt.Errorf("no route available for topic %s", topic)
+	}
+	return found, err
+}
+
+func (c *Client) routeByNameLocked(name string) (message.TopicRoute, error) {
 	var found message.TopicRoute
 	for _, r := range c.routes {
-		if r.Name == topic {
+		if r.Name == name {
 			if found.LogicalID != "" {
-				return found, fmt.Errorf("ambiguous topic name, use LogicalID")
+				return found, errAmbiguousTopicName
 			}
 			found = r
 		}
-	}
-	if found.LogicalID == "" {
-		return found, fmt.Errorf("no route available for topic %s", topic)
 	}
 	return found, nil
 }
@@ -442,7 +456,7 @@ func (c *Client) Subscribe(ctx context.Context, topic string) error {
 		return err
 	}
 	c.mu.Lock()
-	c.desired[r.LogicalID] = true
+	c.desired[r.LogicalID] = r.Name
 	c.mu.Unlock()
 	if err := c.Recover(ctx); err != nil {
 		return err
@@ -464,13 +478,14 @@ func (c *Client) SubscriptionReady(topic string) bool {
 	return ok && !binding.session.closed() && binding.session.address == r.TCPAddr && binding.topic == r.TopicID
 }
 func (c *Client) Unsubscribe(ctx context.Context, topic string) error {
-	key := topic
-	if r, err := c.Resolve(topic); err == nil {
-		key = r.LogicalID
-	}
 	c.reconcileMu.Lock()
 	defer c.reconcileMu.Unlock()
 	c.mu.Lock()
+	key, err := c.subscriptionKeyLocked(topic)
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
 	delete(c.desired, key)
 	binding, ok := c.bindings[key]
 	delete(c.bindings, key)
@@ -484,6 +499,33 @@ func (c *Client) Unsubscribe(ctx context.Context, topic string) error {
 	}
 	return nil
 }
+
+func (c *Client) subscriptionKeyLocked(topic string) (string, error) {
+	if _, wanted := c.desired[topic]; wanted {
+		return topic, nil
+	}
+	if _, routed := c.routes[topic]; routed {
+		return topic, nil
+	}
+	route, err := c.routeByNameLocked(topic)
+	if err != nil {
+		return "", err
+	}
+	key := route.LogicalID
+	for id, name := range c.desired {
+		if name == topic {
+			if key != "" && key != id {
+				return "", errAmbiguousTopicName
+			}
+			key = id
+		}
+	}
+	if key == "" {
+		return topic, nil
+	}
+	return key, nil
+}
+
 func (c *Client) Publish(ctx context.Context, topic, payload string) error {
 	if err := c.Recover(ctx); err != nil {
 		return err
@@ -510,22 +552,48 @@ func (c *Client) Publish(ctx context.Context, topic, payload string) error {
 	return err
 }
 func (c *Client) Receive(ctx context.Context) (*message.DataMessage, error) {
-	c.mu.RLock()
+	c.mu.Lock()
 	udp := c.UDPConn
-	c.mu.RUnlock()
+	if c.receiveGate == nil {
+		c.receiveGate = make(chan struct{}, 1)
+	}
+	gate := c.receiveGate
+	c.mu.Unlock()
 	if udp == nil {
 		return nil, fmt.Errorf("UDP socket is not connected")
 	}
-	data := make([]byte, consts.MAX_DATA_MESSAGE_SIZE)
-	for ctx.Err() == nil {
-		if err := udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
-			return nil, err
+	// A socket read deadline affects every reader. Only its current owner may change it.
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := udp.SetReadDeadline(time.Time{}); err != nil {
+		return nil, err
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = udp.SetReadDeadline(time.Now())
+		close(interrupted)
+	})
+	defer func() {
+		if !stop() {
+			<-interrupted
 		}
+		_ = udp.SetReadDeadline(time.Time{})
+	}()
+
+	data := make([]byte, consts.MAX_DATA_MESSAGE_SIZE)
+	for {
 		n, _, err := udp.ReadFromUDP(data)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
-			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-				continue
-			}
 			return nil, err
 		}
 		msg, err := message.DecodeDataMessage(data[:n])
@@ -533,7 +601,6 @@ func (c *Client) Receive(ctx context.Context) (*message.DataMessage, error) {
 			return msg, nil
 		}
 	}
-	return nil, ctx.Err()
 }
 func (c *Client) topicCreationBrokers() []message.BrokerEndpoint {
 	c.mu.RLock()

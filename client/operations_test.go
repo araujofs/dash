@@ -183,10 +183,10 @@ func TestTopicAndSubscriptionOperations(t *testing.T) {
 						t.Fatalf("subscription ready = %t after %s SUB", ready, result.name)
 					}
 				case message.UNSUB:
-					c.desired[key] = true
+					c.desired[key] = testTopicRoute.Name
 					c.bindings[key] = subscriptionBinding{session: c.sessions[testBrokerAddr], topic: testTopicRoute.TopicID}
 					err = c.Unsubscribe(t.Context(), key)
-					if c.desired[key] || c.SubscriptionReady(key) {
+					if _, wanted := c.desired[key]; wanted || c.SubscriptionReady(key) {
 						t.Fatal("unsubscribed topic is still wanted or ready")
 					}
 					if err := c.Recover(t.Context()); err != nil {
@@ -202,5 +202,84 @@ func TestTopicAndSubscriptionOperations(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUnsubscribeByNameWhileRouteIsUnavailable(t *testing.T) {
+	c := clientWithTestRoute()
+	requests := attachTestBroker(t, c, testBrokerAddr, []byte{0})
+	if err := c.Subscribe(t.Context(), testTopicRoute.Name); err != nil {
+		t.Fatal(err)
+	}
+	checkBrokerRequest(t, requests, message.SUB, testTopicRoute.TopicID, "")
+
+	base := c.MetadataCursor()
+	next := base
+	next.Revision++
+	empty := message.NormalizeRoutes(message.RouteTable{Brokers: c.brokers})
+	if err := c.acceptRouteBatch(testBrokerAddr, nil, message.RouteBatch{
+		Cursor: next, After: base.Revision,
+		RemovedRoutes: []string{testTopicRoute.LogicalID},
+		Table:         message.RouteTable{Version: empty.Version},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Unsubscribe(t.Context(), testTopicRoute.Name); err != nil {
+		t.Fatal(err)
+	}
+	checkBrokerRequest(t, requests, message.UNSUB, testTopicRoute.TopicID, "")
+	if _, wanted := c.desired[testTopicRoute.LogicalID]; wanted {
+		t.Fatal("unsubscribed topic is still wanted")
+	}
+
+	restored := next
+	restored.Revision++
+	table := message.NormalizeRoutes(message.RouteTable{
+		Brokers: empty.Brokers, Routes: []message.TopicRoute{testTopicRoute},
+	})
+	if err := c.acceptRouteBatch(testBrokerAddr, nil, message.RouteBatch{
+		Cursor: restored, After: next.Revision, Table: table,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case req := <-requests:
+		t.Fatalf("unexpected request after the route returned: %+v", req)
+	default:
+	}
+}
+
+func TestUnsubscribeRejectsAmbiguousTopicNames(t *testing.T) {
+	second := testTopicRoute
+	second.LogicalID, second.BrokerID, second.TCPAddr = "other-orders", 2, "broker-b:9000"
+	for _, test := range []struct {
+		name   string
+		routes []message.TopicRoute
+	}{
+		{name: "both routes active", routes: []message.TopicRoute{testTopicRoute, second}},
+		{name: "subscribed route temporarily unavailable", routes: []message.TopicRoute{second}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := clientWithTestRoute()
+			c.desired[testTopicRoute.LogicalID] = testTopicRoute.Name
+			c.acceptRoutes(message.RouteTable{Routes: test.routes})
+
+			if err := c.Unsubscribe(t.Context(), testTopicRoute.Name); err != errAmbiguousTopicName {
+				t.Fatalf("Unsubscribe returned %v, want %v", err, errAmbiguousTopicName)
+			}
+			if _, wanted := c.desired[testTopicRoute.LogicalID]; !wanted {
+				t.Fatal("ambiguous unsubscribe changed the subscription")
+			}
+			if err := c.Unsubscribe(t.Context(), testTopicRoute.LogicalID); err != nil {
+				t.Fatalf("unsubscribe by logical ID: %v", err)
+			}
+			if _, wanted := c.desired[testTopicRoute.LogicalID]; wanted {
+				t.Fatal("unsubscribe by logical ID did not cancel the subscription")
+			}
+		})
 	}
 }
