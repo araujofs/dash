@@ -83,6 +83,7 @@ func TestReceiveCancellationIsIsolated(t *testing.T) {
 	}
 	defer sender.Close()
 	want := message.NewMessage(message.FORWARDING, 7, 1, "next message")
+	want.LogicalID = "orders-key"
 	if _, err := sender.Write(want.Encode()); err != nil {
 		t.Fatal(err)
 	}

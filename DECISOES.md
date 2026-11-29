@@ -85,7 +85,7 @@ O construtor persistente retorna somente após carregar e validar seu catálogo 
 ## Tamanhos máximos
 
 - TCP: payload de até 256 bytes; prefixo de 4 bytes e headers de 3 bytes ficam fora desse limite (até 263 bytes no total)
-- UDP: payload de até 2048 bytes; headers ficam fora desse limite (até 2059 bytes em SEND e 2315 em FORWARDING com nome de 255 bytes)
+- O payload UDP tem até 2048 bytes. Com os cabeçalhos, um `SEND` pode chegar a 2059 bytes e um `FORWARDING` a 2571 bytes.
 
 O limite é do conteúdo da aplicação, e não do pacote completo: acrescentar headers não deve diminuir a capacidade do payload. Constantes próprias separam os limites de TCP e UDP. Controle TCP acima do limite é rejeitado, sem truncar comandos; UDP limita o payload a 2048 bytes por truncamento.
 
@@ -94,7 +94,7 @@ O limite é do conteúdo da aplicação, e não do pacote completo: acrescentar 
 - TCP usa um prefixo Big Endian de 4 bytes contendo o tamanho do corpo, sem contar o próprio prefixo. Isso é necessário porque leituras TCP não correspondem necessariamente a mensagens completas.
 - Os campos numéricos das mensagens próprias são Big Endian para manter uma representação comum entre participantes.
 - UDP não precisa de prefixo de tamanho para separar mensagens: cada leitura recebe um datagrama. O buffer deve comportar o maior datagrama completo, incluindo seus headers.
-- `SEND` e `FORWARDING` usam a mesma struct `DataMessage`, mas a operação seleciona o formato codificado. `SEND` transmite operação, tópico, ID do cliente e payload; `FORWARDING` acrescenta tamanho e nome do remetente.
+- `SEND` e `FORWARDING` usam a struct `DataMessage` e selecionam o formato pela operação. `SEND` transmite operação, ID local do tópico, ID do cliente e payload. `FORWARDING` acrescenta o nome do remetente, o `LogicalID` do tópico e seus comprimentos.
 - O nome não é transmitido no `SEND`. O servidor usa o `ClientID` para buscar o cadastro e preenche o nome apenas no `FORWARDING`. Isso reduz o custo das publicações e evita tomar o nome fornecido no datagrama como fonte de identidade.
 - O endereço UDP identifica o destino de entrega aos inscritos, não a identidade do remetente. `IDENTIFY` associa nome e ID de cliente; o cadastro do destino UDP é uma etapa de controle separada.
 

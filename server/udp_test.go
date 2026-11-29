@@ -80,6 +80,8 @@ func TestListenUDPMultipleChannels(t *testing.T) {
 		t.Fatal(err)
 	}
 	topic := s.Topics["updates"]
+	loop := message.NewMessage(message.FORWARDING, topic.Id, publisherClient.Id, "loop")
+	loop.LogicalID = topic.LogicalID
 	for _, client := range clients {
 		if err := s.AddClientToTopic("updates", client.Name); err != nil {
 			t.Fatal(err)
@@ -98,7 +100,7 @@ func TestListenUDPMultipleChannels(t *testing.T) {
 				{}, {byte(message.SEND)}, {255, 0, 1},
 				{byte(message.SEND), 0, byte(topic.Id), 5, 'a'},
 				message.NewMessage(message.PING, topic.Id, publisherClient.Id, "control").Encode(),
-				message.NewMessage(message.FORWARDING, topic.Id, publisherClient.Id, "loop").Encode(),
+				loop.Encode(),
 				message.NewMessage(message.SEND, topic.Id+1, publisherClient.Id, "unknown topic").Encode(),
 				message.NewMessage(message.SEND, topic.Id, 0, "zero ID").Encode(),
 				message.NewMessage(message.SEND, topic.Id, ^uint64(0), "unknown ID").Encode(),
@@ -137,7 +139,7 @@ func TestListenUDPMultipleChannels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if msg.Operation != message.FORWARDING || msg.Topic != topic.Id || msg.ClientID != publisherClient.Id || msg.Name != publisherClient.Name || seen[msg.Payload] {
+			if msg.Operation != message.FORWARDING || msg.Topic != topic.Id || msg.LogicalID != topic.LogicalID || msg.ClientID != publisherClient.Id || msg.Name != publisherClient.Name || seen[msg.Payload] {
 				t.Fatalf("unexpected or duplicate message: %+v", msg)
 			}
 			seen[msg.Payload] = true
@@ -181,7 +183,8 @@ func TestListenUDPFullPayload(t *testing.T) {
 	}
 	startUDP(t, s)
 	payload := strings.Repeat("x", 2048)
-	msg := message.NewMessage(message.SEND, s.Topics["full"].Id, sender.Id, payload)
+	topic := s.Topics["full"]
+	msg := message.NewMessage(message.SEND, topic.Id, sender.Id, payload)
 	packet := msg.Encode()
 	if len(packet) != 2059 {
 		t.Fatalf("SEND size = %d, want 2059", len(packet))
@@ -197,15 +200,15 @@ func TestListenUDPFullPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 2315 {
-		t.Fatalf("FORWARDING size = %d, want 2315", n)
+	if want := 13 + len(sender.Name) + len(topic.LogicalID) + len(payload); n != want {
+		t.Fatalf("FORWARDING size = %d, want %d", n, want)
 	}
 	forwarded, err := message.DecodeDataMessage(data[:n])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if forwarded.Operation != message.FORWARDING || forwarded.ClientID != sender.Id || forwarded.Topic != msg.Topic || forwarded.Name != sender.Name || forwarded.Payload != payload {
-		t.Fatal("forwarding changed the full payload or publisher metadata")
+	if forwarded.Operation != message.FORWARDING || forwarded.ClientID != sender.Id || forwarded.Topic != msg.Topic || forwarded.LogicalID != topic.LogicalID || forwarded.Name != sender.Name || forwarded.Payload != payload {
+		t.Fatal("forwarding changed the full payload or message identity")
 	}
 }
 

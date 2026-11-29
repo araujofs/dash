@@ -105,6 +105,7 @@ func (s *Server) forwardUDP(ctx context.Context, conn *net.UDPConn, msg message.
 	if topic == nil {
 		return
 	}
+	msg.LogicalID = topic.LogicalID
 	for _, client := range topic.Clients {
 		if client == nil || client.UdpAddr == nil || s.Clients[client.Name] != client {
 			continue

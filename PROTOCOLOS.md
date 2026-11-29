@@ -62,23 +62,24 @@ A aplicação deve levar em conta que os bytes estão sendo enviados de maneira 
 
 ### Decisões
 
-- O payload UDP pode ter até 2048 bytes, tanto em `SEND` quanto em `FORWARDING`; os headers ficam fora desse limite. O buffer de recepção deve comportar até 2315 bytes, incluindo o maior cabeçalho possível.
+- O payload UDP pode ter até 2048 bytes em `SEND` e `FORWARDING`. O buffer de recepção comporta até 2571 bytes, incluindo o maior cabeçalho possível.
 - Os headers comuns a `SEND` e `FORWARDING` são os seguintes (em ordem):
   - Operação - 1 byte
   - Tópico - 2 bytes
   - ID do cliente remetente - 8 bytes (`uint64`, Big Endian)
 - Somente `FORWARDING` acrescenta os seguintes campos após o ID:
   - Tamanho do nome do usuário - 1 byte, de 0 a 255, contando bytes UTF-8
+  - Tamanho do ID lógico do tópico - 1 byte, de 1 a 255, contando bytes UTF-8
   - Nome do usuário - quantidade de bytes indicada pelo campo anterior
+  - ID lógico do tópico (`LogicalID`) - quantidade de bytes indicada pelo tamanho do ID lógico
 - Nomes cadastrados têm no máximo 255 bytes, conforme a capacidade do campo de tamanho em `FORWARDING`, e cabem no payload de `IDENTIFY`.
 - Layout de `SEND`: `[operação: 1][tópico: 2][ID do cliente: 8][payload: restante]`. Não há campo de nome nem tamanho de nome; o payload começa imediatamente após o ID. O cabeçalho tem 11 bytes e a mensagem completa pode ter até 2059 bytes.
-- Layout de `FORWARDING`: `[operação: 1][tópico: 2][ID do cliente: 8][tamanho do nome: 1][nome: N][payload: restante]`. A mensagem completa pode ter até `2048 + 12 + N` bytes, chegando a 2315 bytes com um nome de 255 bytes.
-- O encoder e o decoder truncam apenas o payload que ultrapassar 2048 bytes. Acrescentar o nome no encaminhamento não reduz o espaço disponível para o payload.
+- Layout de `FORWARDING` — `[operação: 1][tópico: 2][ID do cliente: 8][tamanho do nome: 1][tamanho do ID lógico: 1][nome: N][ID lógico: L][payload: restante]`. A mensagem completa pode ter até `13 + N + L + 2048` bytes.
+- O limite de 2048 bytes do payload é independente dos tamanhos do nome e do ID lógico. O codec exige um ID lógico UTF-8 completo no `FORWARDING`.
 - Em `SEND`, o cliente deve preencher seu ID obtido por `IDENTIFY`. O servidor identifica o remetente exclusivamente por esse ID; IDs zero, desconhecidos ou removidos são descartados.
 - O cliente consulta os metadados para localizar o broker responsável pelo tópico e envia `SEND` diretamente a ele. Brokers não roteiam nem encaminham publicações entre si.
 - O endereço UDP de origem não é usado para identificar o remetente. `Client.UdpAddr` continua sendo o destino usado para enviar mensagens aos inscritos.
-- Em `FORWARDING`, o servidor preserva o ID do remetente e preenche o nome com `Client.Name` do cadastro correspondente, preservando tópico e payload dentro do limite do datagrama.
-- Name vai ser o identificador de topicos no server
+- Em `FORWARDING`, o servidor preenche `Name` com o nome cadastrado do remetente e `LogicalID` com a identidade do tópico encaminhado. `Receive()` devolve essa identidade à aplicação. Atualize cliente e broker juntos ao adotar o novo formato.
 - O cliente obtém seu ID pela operação de controle `IDENTIFY` e o envia no cabeçalho de cada mensagem UDP.
 
 ## RPC entre brokers

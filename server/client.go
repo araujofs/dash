@@ -113,7 +113,11 @@ func (c *Client) HandleMessages(ctx context.Context, conn *net.UDPConn) error {
 		if addr == nil {
 			continue
 		}
-		if _, err := conn.WriteToUDP(item.Value().Encode(), addr); err != nil {
+		packet := item.Value().Encode()
+		if packet == nil {
+			continue
+		}
+		if _, err := conn.WriteToUDP(packet, addr); err != nil {
 			return fmt.Errorf("send message to client %s: %w", c.Name, err)
 		}
 	}

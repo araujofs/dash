@@ -281,6 +281,9 @@ func TestClientRecoversMultipleBrokerSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if a.Topics["shared"].Id != b.Topics["shared"].Id {
+		t.Fatal("fixture failed to allocate the same local topic ID on both brokers")
+	}
 	keys := []string{a.Topics["shared"].LogicalID, b.Topics["shared"].LogicalID}
 	stopA := runFailoverNode(t, a, la, []PeerConfig{{ID: 2, RPCAddr: lb.Addr().String()}})
 	runFailoverNode(t, b, lb, []PeerConfig{{ID: 1, RPCAddr: la.Addr().String()}})
@@ -310,15 +313,16 @@ func TestClientRecoversMultipleBrokerSessions(t *testing.T) {
 	}
 	deliver := func() {
 		t.Helper()
+		const payload = "same publication"
 		for _, key := range keys {
-			if err := publisher.Publish(ctx, key, key); err != nil {
+			if err := publisher.Publish(ctx, key, payload); err != nil {
 				t.Fatal(err)
 			}
 			receiveCtx, cancel := context.WithTimeout(ctx, time.Second)
 			msg, err := subscriber.Receive(receiveCtx)
 			cancel()
-			if err != nil || msg.Payload != key {
-				t.Fatalf("per-broker delivery: %+v, %v", msg, err)
+			if err != nil || msg.LogicalID != key || msg.Payload != payload {
+				t.Fatalf("per-broker delivery for topic %q: %+v, %v", key, msg, err)
 			}
 		}
 	}
