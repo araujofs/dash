@@ -169,6 +169,38 @@ func TestAddTopicCapacityAndReuse(t *testing.T) {
 	}
 }
 
+func TestRemoveTopicByIDRejectsStaleRoute(t *testing.T) {
+	s := &Server{Id: 1, TopicSeq: NewIDSequence(uint16(1))}
+	owner := &Client{Name: "owner"}
+	if err := s.AddTopic("original", owner); err != nil {
+		t.Fatal(err)
+	}
+	original := s.Topics["original"]
+	if err := s.RemoveTopic("original", owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTopic("replacement", owner); err != nil {
+		t.Fatal(err)
+	}
+	replacement := s.Topics["replacement"]
+	if replacement.Id != original.Id || replacement.LogicalID == original.LogicalID {
+		t.Fatal("expected the replacement to reuse only the local ID")
+	}
+
+	if err := s.removeTopicByID(original.Id, original.LogicalID, owner); err == nil {
+		t.Fatal("deletion accepted a stale route")
+	}
+	if s.topicsByID[replacement.Id] != replacement || s.topicsByLogical[replacement.LogicalID] != replacement {
+		t.Fatal("rejected deletion changed the replacement topic")
+	}
+	if err := s.removeTopicByID(replacement.Id, replacement.LogicalID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if s.Topics["replacement"] != nil || s.topicsByID[replacement.Id] != nil || s.topicsByLogical[replacement.LogicalID] != nil {
+		t.Fatal("valid deletion left the topic indexed")
+	}
+}
+
 func TestTopicIDsStayInSync(t *testing.T) {
 	owner := &Client{Name: "owner"}
 	s := &Server{Topics: make(map[string]*Topic), TopicSeq: NewIDSequence(uint16(consts.MAX_TOPICS - 1))}

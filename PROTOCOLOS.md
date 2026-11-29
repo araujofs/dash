@@ -257,13 +257,15 @@ Todas as operações exigem uma sessão identificada, exceto `IDENTIFY`. Erros d
 | `IDENTIFY` | Tópico 0; nome UTF-8 no payload | `[0][ClientID uint64 Big Endian]` |
 | `REGISTER_UDP` | Tópico 0; porta UDP em 2 bytes Big Endian | `[0]` |
 | `ADD` | Tópico 0; nome do tópico no payload | `[0][ID local uint16 Big Endian][LogicalID UTF-8]` |
-| `DEL` | ID local no header; payload vazio | `[0]` |
+| `DEL` | ID local no header; `LogicalID` UTF-8 no payload | `[0]` |
 | `SUB` / `UNSUB` | ID local no header; sessão determina o cliente | `[0]` |
 | `PING` | Payload vazio | `[0]` |
 
 `REGISTER_UDP` combina a porta enviada com o IP observado na conexão TCP. Ele não determina a identidade de `SEND`, que continua sendo o ID do header. Redes com tradução de porta UDP exigem uma extensão futura de registro.
 
-`SUB` e `UNSUB` são idempotentes no atendimento TCP para permitir repetição após reconexão. Os métodos Go de inscrição por nome continuam retornando erro para inscrições duplicadas ou remoções inexistentes. `DEL` verifica o nome do proprietário preservado no tópico. Desconectar um cliente retira suas inscrições e encerra seu worker, preservando os tópicos para reconexão.
+`SUB` e `UNSUB` são idempotentes no atendimento TCP para permitir repetição após reconexão. Os métodos Go de inscrição por nome continuam retornando erro para inscrições duplicadas ou remoções inexistentes. Desconectar um cliente retira suas inscrições e encerra seu worker, preservando os tópicos para reconexão.
+
+`DEL` exige o `LogicalID` e verifica se ele corresponde ao tópico que ocupa o ID local. A conferência da identidade, a verificação do proprietário e a exclusão ocorrem sob o mesmo bloqueio do broker. Se a rota estiver desatualizada ou o payload estiver vazio, o broker devolve um erro.
 
 ### Failover e retorno automático
 

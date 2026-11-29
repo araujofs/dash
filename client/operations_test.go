@@ -148,10 +148,11 @@ func TestCreateTopic(t *testing.T) {
 
 func TestTopicAndSubscriptionOperations(t *testing.T) {
 	tests := []struct {
-		name string
-		op   message.Operation
+		name    string
+		op      message.Operation
+		payload string
 	}{
-		{name: "delete", op: message.DEL},
+		{name: "delete", op: message.DEL, payload: testTopicRoute.LogicalID},
 		{name: "subscribe", op: message.SUB},
 		{name: "unsubscribe", op: message.UNSUB},
 	}
@@ -194,7 +195,7 @@ func TestTopicAndSubscriptionOperations(t *testing.T) {
 					}
 				}
 				checkOperationError(t, err, wantErr)
-				checkBrokerRequest(t, requests, test.op, testTopicRoute.TopicID, "")
+				checkBrokerRequest(t, requests, test.op, testTopicRoute.TopicID, test.payload)
 				select {
 				case req := <-requests:
 					t.Fatalf("unexpected extra request: %+v", req)

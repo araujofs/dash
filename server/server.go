@@ -226,12 +226,25 @@ func (s *Server) AddTopic(name string, client *Client) error {
 func (s *Server) RemoveTopic(name string, client *Client) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	toRemove, exists := s.Topics[name]
+	topic, exists := s.Topics[name]
 	if !exists {
 		return fmt.Errorf("topic named %s does not exist", name)
 	}
+	return s.removeTopicLocked(name, topic, client)
+}
 
-	if client != toRemove.Owner && (client == nil || client.Name != toRemove.OwnerName) {
+func (s *Server) removeTopicByID(id uint16, logicalID string, client *Client) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	topic := s.topicsByID[id]
+	if topic == nil || topic.LogicalID != logicalID {
+		return fmt.Errorf("topic does not exist or has moved")
+	}
+	return s.removeTopicLocked(topic.indexName, topic, client)
+}
+
+func (s *Server) removeTopicLocked(name string, topic *Topic, client *Client) error {
+	if client != topic.Owner && (client == nil || client.Name != topic.OwnerName) {
 		if client == nil {
 			return fmt.Errorf("missing client")
 		}
@@ -239,13 +252,13 @@ func (s *Server) RemoveTopic(name string, client *Client) error {
 	}
 
 	metadata := s.metadataLocked()
-	if err := metadata.RemoveTopic(toRemove.Id); err != nil {
+	if err := metadata.RemoveTopic(topic.Id); err != nil {
 		return err
 	}
 	delete(s.Topics, name)
-	delete(s.topicsByID, toRemove.Id)
-	delete(s.topicsByLogical, toRemove.LogicalID)
-	s.TopicSeq.Release(toRemove.Id)
+	delete(s.topicsByID, topic.Id)
+	delete(s.topicsByLogical, topic.LogicalID)
+	s.TopicSeq.Release(topic.Id)
 	s.notifyMetadataLocked()
 	return nil
 }

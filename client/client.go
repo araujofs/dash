@@ -672,7 +672,7 @@ func (c *Client) DeleteTopic(ctx context.Context, topic string) error {
 	if err != nil {
 		return err
 	}
-	reply, err := c.request(ctx, s, message.DEL, r.TopicID, nil)
+	reply, err := c.request(ctx, s, message.DEL, r.TopicID, []byte(r.LogicalID))
 	if err != nil {
 		return err
 	}

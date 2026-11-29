@@ -243,17 +243,10 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 					s.mu.RUnlock()
 				}
 			case message.DEL:
-				s.mu.RLock()
-				topic := s.topicsByID[req.Topic]
-				name := ""
-				if topic != nil {
-					name = topic.indexName
-				}
-				s.mu.RUnlock()
-				if topic == nil {
-					operationErr = fmt.Errorf("topic does not exist")
+				if len(req.Payload) == 0 || !utf8.Valid(req.Payload) {
+					operationErr = fmt.Errorf("invalid topic logical ID")
 				} else {
-					operationErr = s.RemoveTopic(name, client)
+					operationErr = s.removeTopicByID(req.Topic, string(req.Payload), client)
 				}
 				result = []byte{0}
 			case message.SUB, message.UNSUB:
