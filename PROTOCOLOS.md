@@ -241,7 +241,9 @@ Suponha que o lote de 40 até 43 precise de várias páginas. `RoutePage.offset`
 
 `RoutePage.version` identifica os bytes do lote para evitar misturar páginas de transferências diferentes. `RouteTable.version` verifica o conteúdo da tabela final. Nenhum desses hashes permite localizar uma posição no histórico; essa função pertence ao cursor.
 
-Um lote repetido com revisão final já aplicada na mesma origem/geração é ignorado. Se o cliente está em 40 e recebe um delta novo com `after=42`, existe uma lacuna: falta a base esperada. Ele preserva a última tabela, invalida o cursor e reconecta para pedir um snapshot. Um snapshot válido instala uma nova base completa sem precisar dos deltas ausentes.
+Um lote repetido com revisão final já aplicada na mesma origem e geração é ignorado. Se o cliente já está em 42 e recebe um delta de 40 até 43 do mesmo histórico, aplica as alterações sobre a tabela atual e confere o hash da tabela na revisão 43. O delta reúne os valores finais e as remoções por chave, portanto repetir alterações já aplicadas preserva o resultado.
+
+Se o cliente está em 40 e recebe um delta novo com `after=42`, falta a base esperada. Ele preserva a última tabela, invalida o cursor e reconecta para pedir um snapshot. Um snapshot válido instala uma nova base completa sem precisar dos deltas ausentes.
 
 #### Relação com o cursor RPC
 

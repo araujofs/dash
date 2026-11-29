@@ -167,7 +167,8 @@ func NormalizeRoutes(t RouteTable) RouteTable {
 }
 
 // ApplyRouteBatch is atomic: the caller keeps its table/cursor on any error.
-// Repeated batches are harmless; gaps require a fresh snapshot.
+// A delta from the same history can overlap the current revision because it
+// sets and removes entries by key. Gaps require a fresh snapshot.
 func ApplyRouteBatch(table RouteTable, cursor MetadataCursor, b RouteBatch) (RouteTable, MetadataCursor, error) {
 	original := table
 	invalid := func() (RouteTable, MetadataCursor, error) {
@@ -184,7 +185,7 @@ func ApplyRouteBatch(table RouteTable, cursor MetadataCursor, b RouteBatch) (Rou
 			return invalid()
 		}
 		table = RouteTable{}
-	} else if !cursor.Valid() || !cursor.SameHistory(b.Cursor) || b.After != cursor.Revision {
+	} else if !cursor.Valid() || !cursor.SameHistory(b.Cursor) || b.After == 0 || b.After > cursor.Revision {
 		return invalid()
 	}
 	routes, brokers := make(map[string]TopicRoute), make(map[uint16]BrokerEndpoint)
