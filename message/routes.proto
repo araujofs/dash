@@ -1,0 +1,43 @@
+syntax = "proto3";
+package dash.message;
+
+// GET_META requests and UPD_META acknowledgments carry MetadataCursor.
+// Responses carry RoutePage fragments of one encoded RouteBatch.
+// RoutePage.version identifies the batch; RouteTable.version hashes its final table.
+message TopicRoute {
+  string logical_id = 1;
+  string name = 2;
+  uint32 broker_id = 3;
+  uint32 topic_id = 4;
+  string tcp_addr = 5;
+  string udp_addr = 6;
+  string owner_name = 7;
+  uint32 home_broker_id = 8;
+}
+message BrokerEndpoint { uint32 id = 1; string tcp_addr = 2; bool available = 3; }
+message RouteTable {
+  string version = 1;
+  repeated TopicRoute routes = 2;
+  repeated BrokerEndpoint brokers = 3;
+}
+message RoutePage {
+  string version = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+  bool done = 4;
+  bool unchanged = 5;
+}
+
+message MetadataCursor {
+  uint32 origin = 1;
+  string generation = 2;
+  uint64 revision = 3;
+}
+message RouteBatch {
+  MetadataCursor cursor = 1;
+  uint64 after = 2;
+  bool snapshot = 3;
+  RouteTable table = 4;
+  repeated string removed_routes = 5;
+  repeated uint32 removed_brokers = 6;
+}
