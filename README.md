@@ -1,6 +1,21 @@
 # dash
 Middleware pub/sub simples.
 
+## Executar e avaliar
+
+```bash
+go build -o bin/ ./cmd/...
+```
+
+Inicie `./bin/broker --id 1`, `--id 2` e `--id 3` em terminais separados. O ID configura portas e peers locais; cada broker usa seu diretório persistente `data/broker-ID`. Abra `./bin/client --name alice` e execute `create pedidos`, `sub pedidos` e `pub pedidos ola`. Mensagens recebidas aparecem em JSON na mesma sessão.
+
+- [Comandos e flags](docs/COMANDOS.md): broker, console de cliente e gerador de carga.
+- [Uso da biblioteca](docs/BIBLIOTECA.md): API, contextos, identidades e recuperação.
+- [Casos de teste](docs/CASOS_DE_TESTE.md): criação, fanout, exclusão, queda e recuperação persistente.
+- [Avaliação de desempenho](docs/AVALIACAO_DESEMPENHO.md): cenários controlados, CSV/JSON, CPU/RSS, gráficos e relatório.
+
+Com as portas livres, `python3 scripts/run_scenario.py --config scenarios/failover.json --out results/failover-01` inicia seu próprio cluster, aplica queda/retorno e salva os dados. Os resultados distinguem descartes do gerador, erros de publicação e entregas ausentes após o período de espera. O transporte UDP continua sem confirmação ou replay.
+
 ## RPC entre brokers
 
 O servidor oferece ping e sincronização de metadata com `net/rpc`, em uma porta separada do controle dos clientes. Alterações usam deltas; brokers novos ou muito atrasados recebem um snapshot paginado e depois os deltas posteriores. O catálogo remoto é separado dos tópicos hospedados. O reconciliador cria hospedagens locais apenas quando o broker é selecionado para recuperar um tópico.
