@@ -60,6 +60,8 @@ msg, err := c.Receive(ctx)
 
 Use um contexto que permaneça válido enquanto o cliente estiver em execução. `RetryInterval` (padrão 250 ms) e `Timeout` (2 s) podem ser configurados antes de `Connect`. Para um único endereço de bootstrap, também é possível usar `client.NewClient(name, client.Broker{TCPAddr: addr})` e chamar `Connect(ctx)`.
 
+- Publicações com rota conhecida usam o cache e seguem diretamente por UDP, sem `GET_META` a cada envio. Os pushes atualizam o catálogo e disparam a restauração de inscrições.
+- `RetryInterval` verifica descoberta/reconexão sem consultar catálogos saudáveis. `HealthInterval` (padrão 2 s) envia `PING` para detectar conexões sem resposta. `Recover(ctx)` continua disponível para forçar a sincronização; criação e recuperação de rota ausente também podem consultar metadata.
 - O cliente aprende os endereços por descoberta a partir dos seeds e mantém uma sessão/ID por broker alcançável, acompanhando os três catálogos locais por cursores independentes.
 - Fornecer os três endereços como seeds permite conectar diretamente mesmo antes da descoberta por RPC. Com apenas um seed, os endereços TCP dos demais precisam estar conhecidos na metadata daquele broker.
 - `CreateTopic` aguarda a revisão do catálogo do criador que contém a rota antes de retornar sucesso. Se a criação for confirmada mas essa espera falhar, retorna o ID criado junto do erro; preserve o ID e retome a sincronização, sem repetir `ADD`.

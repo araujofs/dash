@@ -1,10 +1,12 @@
 package client
 
 import (
+	"context"
 	"dash/message"
 	"fmt"
 	"net"
 	"slices"
+	"sync"
 )
 
 type brokerCatalog struct {
@@ -75,6 +77,9 @@ func (c *Client) acceptRouteBatch(source string, conn net.Conn, batch message.Ro
 		}
 	}
 	c.rebuildRoutesLocked()
+	if cursor != old.cursor {
+		c.signalRecovery()
+	}
 	return nil
 }
 
@@ -138,4 +143,45 @@ func (c *Client) rebuildRoutesLocked() {
 			}
 		}
 	}
+}
+
+// Caller holds c.mu, at least for reading.
+func (c *Client) catalogReadyLocked(address string) bool {
+	catalog := c.catalogs[address]
+	session := c.sessions[address]
+	return catalog.cursor.Valid() && session != nil && !session.closed() && catalog.connection == session.conn
+}
+
+func (c *Client) signalRecovery() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// PING detects blackholed control connections without re-fetching catalogs.
+func (c *Client) checkHealth(ctx context.Context) {
+	c.mu.RLock()
+	var sessions []*controlConnection
+	for address, session := range c.sessions {
+		if c.catalogReadyLocked(address) {
+			sessions = append(sessions, session)
+		}
+	}
+	c.mu.RUnlock()
+	var wg sync.WaitGroup
+	for _, session := range sessions {
+		wg.Add(1)
+		go func(session *controlConnection) {
+			defer wg.Done()
+			reply, err := c.request(ctx, session, message.PING, 0, nil)
+			if err == nil {
+				err = responseError(reply)
+			}
+			if err != nil {
+				session.close()
+			}
+		}(session)
+	}
+	wg.Wait()
 }

@@ -30,29 +30,30 @@ var errAmbiguousTopicName = errors.New("ambiguous topic name, use LogicalID")
 // Client tracks logical topics and reconnects directly to their current owner.
 // UDP sends are best effort; reconnection never replays publications.
 type Client struct {
-	Name          string
-	Bootstrap     Broker
-	UDPConn       *net.UDPConn
-	RetryInterval time.Duration
-	Timeout       time.Duration
-	mu            sync.RWMutex
-	lifecycleMu   sync.Mutex
-	closing       bool
-	connectMu     sync.Mutex
-	reconcileMu   sync.Mutex
-	sessions      map[string]*controlConnection
-	seeds         map[string]bool
-	routes        map[string]message.TopicRoute
-	version       string
-	brokers       []message.BrokerEndpoint
-	catalogs      map[string]brokerCatalog
-	deleted       map[string]bool
-	desired       map[string]string
-	bindings      map[string]subscriptionBinding
-	receiveGate   chan struct{}
-	wake          chan struct{}
-	cancel        context.CancelFunc
-	done          chan struct{}
+	Name           string
+	Bootstrap      Broker
+	UDPConn        *net.UDPConn
+	RetryInterval  time.Duration
+	HealthInterval time.Duration // PING frequency; metadata stays push-driven.
+	Timeout        time.Duration
+	mu             sync.RWMutex
+	lifecycleMu    sync.Mutex
+	closing        bool
+	connectMu      sync.Mutex
+	reconcileMu    sync.Mutex
+	sessions       map[string]*controlConnection
+	seeds          map[string]bool
+	routes         map[string]message.TopicRoute
+	version        string
+	brokers        []message.BrokerEndpoint
+	catalogs       map[string]brokerCatalog
+	deleted        map[string]bool
+	desired        map[string]string
+	bindings       map[string]subscriptionBinding
+	receiveGate    chan struct{}
+	wake           chan struct{}
+	cancel         context.CancelFunc
+	done           chan struct{}
 }
 
 func NewClient(name string, bootstrap Broker) *Client {
@@ -61,7 +62,7 @@ func NewClient(name string, bootstrap Broker) *Client {
 	return c
 }
 func New(name string, seeds []string) *Client {
-	c := &Client{Name: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]string), catalogs: make(map[string]brokerCatalog), deleted: make(map[string]bool), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
+	c := &Client{Name: name, RetryInterval: 250 * time.Millisecond, HealthInterval: 2 * time.Second, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]string), catalogs: make(map[string]brokerCatalog), deleted: make(map[string]bool), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
 	for _, addr := range seeds {
 		if addr != "" {
 			c.seeds[addr] = true
@@ -152,15 +153,23 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		healthInterval := c.HealthInterval
+		if healthInterval <= 0 {
+			healthInterval = 2 * time.Second
+		}
+		healthTicker := time.NewTicker(healthInterval)
+		defer healthTicker.Stop()
 		for {
 			select {
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
 			case <-c.wake:
+			case <-healthTicker.C:
+				c.checkHealth(runCtx)
 			}
 			if runCtx.Err() == nil {
-				_ = c.Recover(runCtx)
+				_ = c.maintain(runCtx)
 			}
 		}
 	}()
@@ -298,7 +307,10 @@ func (c *Client) syncCatalog(ctx context.Context, session *controlConnection) er
 	return err
 }
 
-func (c *Client) refresh(ctx context.Context) error {
+func (c *Client) refresh(ctx context.Context, force bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	visited := make(map[string]bool)
 	success := false
 	var last error = fmt.Errorf("no brokers configured")
@@ -306,9 +318,15 @@ func (c *Client) refresh(ctx context.Context) error {
 		c.mu.RLock()
 		var addresses []string
 		for address := range c.seeds {
-			if !visited[address] {
-				addresses = append(addresses, address)
+			if visited[address] {
+				continue
 			}
+			if !force && c.catalogReadyLocked(address) {
+				visited[address] = true
+				success = true
+				continue
+			}
+			addresses = append(addresses, address)
 		}
 		c.mu.RUnlock()
 		if len(addresses) == 0 {
@@ -355,7 +373,25 @@ func (c *Client) refresh(ctx context.Context) error {
 func (c *Client) Recover(ctx context.Context) error {
 	c.reconcileMu.Lock()
 	defer c.reconcileMu.Unlock()
-	if err := c.refresh(ctx); err != nil {
+	if err := c.refresh(ctx, true); err != nil {
+		return err
+	}
+	return c.restoreSubscriptions(ctx)
+}
+
+// maintain repairs only missing sessions/catalogs; healthy origins push changes.
+func (c *Client) maintain(ctx context.Context) error {
+	c.reconcileMu.Lock()
+	defer c.reconcileMu.Unlock()
+	if err := c.refresh(ctx, false); err != nil {
+		return err
+	}
+	return c.restoreSubscriptions(ctx)
+}
+
+// Caller holds reconcileMu, independently of whether metadata was queried.
+func (c *Client) restoreSubscriptions(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	c.mu.RLock()
@@ -441,7 +477,7 @@ func (c *Client) Routes() []message.TopicRoute {
 	return routes
 }
 func (c *Client) Subscribe(ctx context.Context, topic string) error {
-	if err := c.Recover(ctx); err != nil {
+	if err := c.maintain(ctx); err != nil {
 		return err
 	}
 	r, err := c.Resolve(topic)
@@ -451,7 +487,7 @@ func (c *Client) Subscribe(ctx context.Context, topic string) error {
 	c.mu.Lock()
 	c.desired[r.LogicalID] = r.Name
 	c.mu.Unlock()
-	if err := c.Recover(ctx); err != nil {
+	if err := c.maintain(ctx); err != nil {
 		return err
 	}
 	if !c.SubscriptionReady(r.LogicalID) {
@@ -520,10 +556,16 @@ func (c *Client) subscriptionKeyLocked(topic string) (string, error) {
 }
 
 func (c *Client) Publish(ctx context.Context, topic, payload string) error {
-	if err := c.Recover(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	r, err := c.Resolve(topic)
+	if err != nil && !errors.Is(err, errAmbiguousTopicName) {
+		if recoveryErr := c.Recover(ctx); recoveryErr != nil {
+			return recoveryErr
+		}
+		r, err = c.Resolve(topic)
+	}
 	if err != nil {
 		return err
 	}

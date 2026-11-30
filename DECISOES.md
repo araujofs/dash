@@ -70,6 +70,16 @@ Remover uma rota em um catálogo significa liberar aquela hospedagem. Excluir o 
 
 Cada lote é montado e validado integralmente antes de substituir o catálogo da origem e recompor as rotas. Os limites de 256 bytes por payload e 64 MiB por montagem permanecem. Hashes verificam o catálogo individual, não a tabela composta. RPC e clientes continuam com journals distintos.
 
+### Publicação pelo cache e manutenção por pushes — 30/11/2026
+
+O caminho anterior de `Publish` chamava `Recover` e aguardava `GET_META` dos brokers antes de cada envio UDP. A rotina periódica também consultava todos os catálogos a cada `RetryInterval`, mesmo sem mudanças. Isso acrescentava tráfego e latência TCP ao caminho dos dados e permitia que um broker sem resposta atrasasse uma publicação destinada a outro broker saudável.
+
+**Escolha da implementação:** publicações com rota conhecida usam o cache e a sessão já existente do destino. Não consultam metadata nem restauram todas as inscrições antes de cada datagrama. Se a rota estiver ausente, uma recuperação explícita tenta obter uma base atualizada; nomes ambíguos retornam erro diretamente. O contexto cancelado continua sendo respeitado. Uma rota pode mudar logo após ser consultada; o broker valida ID local e identidade lógica e o transporte UDP permanece best effort, sem replay automático.
+
+Aplicar um lote que avança o cursor acorda a manutenção. Ela recompõe/restaura inscrições e consulta somente origens sem catálogo válido na conexão atual. O ticker de `RetryInterval` mantém tentativas de descoberta e reconexão, mas não consulta origens saudáveis. A API pública `Recover` conserva o significado de sincronização forçada de todos os membros alcançáveis. Inicialização, recuperação explícita e a barreira de prontidão de `CreateTopic` continuam podendo usar `GET_META`.
+
+Retirar as consultas periódicas também retiraria uma forma de detectar conexões TCP que ficam abertas, mas sem resposta. Por isso, `HealthInterval` verifica as conexões saudáveis com `PING`, por padrão a cada 2 segundos, usando `Timeout` por requisição. Uma falha fecha a sessão, remove suas hospedagens dos candidatos e acorda a recuperação. Isso testa disponibilidade sem remontar ou consultar catálogos. Os testes verificam zero `GET_META` em publicações/manutenção saudáveis, recuperação de inscrições após push e detecção de silêncio por PING.
+
 ### Criação confirmada por revisão aplicada
 
 A resposta de sucesso de `ADD` agora contém `TopicCreated` Protobuf: ID local, `LogicalID` e cursor do journal de catálogo que já contém a criação. O servidor persiste a criação antes de responder e amostra seu catálogo para obter essa revisão. O cliente consulta o criador pelo cursor que já possui e conclui `CreateTopic` somente quando aplicou a revisão exigida ou outra posterior da mesma geração e possui a rota correspondente. Consultas adicionais não reenviam `ADD`.
