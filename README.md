@@ -49,13 +49,13 @@ Respostas e mensagens recebidas aparecem em JSON Lines. Mantenha subscribers viv
 - Tombstones e o diretório conhecido são retidos sem coleta automática. O custo de crescimento de memória/disco e das operações de catálogo é aceito no escopo atual; não se apagam exclusões por idade.
 - Um broker reiniciado recupera o disco antes de atender, mas ainda precisa convergir com os peers. Uma cópia atrasada pode anunciar estado antigo antes de aprender uma exclusão; o tombstone prevalece após convergência.
 
-O diagrama, os componentes e os motivos dessas escolhas estão em [DECISOES.md](DECISOES.md#visão-da-arquitetura). Contratos de rede estão em [PROTOCOLOS.md](PROTOCOLOS.md).
+O diagrama, os componentes e os motivos dessas escolhas estão em [DECISOES.md](docs/DECISOES.md#visão-da-arquitetura). Contratos de rede estão em [PROTOCOLOS.md](docs/PROTOCOLOS.md).
 
 ## Failover e retorno ao original
 
 Um sobrevivente pode assumir tópicos sem quórum. O destino prefere o broker original; na sua ausência, rendezvous hashing escolhe um sobrevivente. O cliente aprende a hospedagem anunciada e refaz sessões e inscrições desejadas. Quando o original volta, ele é novamente preferido; o substituto espera observar a hospedagem no destino antes de liberar a sua.
 
-A disponibilidade é observada localmente: partições podem produzir donos simultâneos. Publicações durante falhas podem retornar erro ou se perder, mesmo quando o envio UDP local retorna sucesso. Não há confirmação de entrega, replay, consenso forte ou garantia de dono global exclusivo. Veja [a decisão de failover](DECISOES.md#failover-e-retorno-ao-broker-original).
+A disponibilidade é observada localmente: partições podem produzir donos simultâneos. Publicações durante falhas podem retornar erro ou se perder, mesmo quando o envio UDP local retorna sucesso. Não há confirmação de entrega, replay, consenso forte ou garantia de dono global exclusivo. Veja [a decisão de failover](docs/DECISOES.md#failover-e-retorno-ao-broker-original).
 
 ## Avaliar com carga controlada
 
@@ -81,13 +81,12 @@ As métricas distinguem descartes do gerador, erros de publicação e entregas a
 
 ## Documentação e validação
 
-- [Decisões e arquitetura](DECISOES.md): responsabilidades, fluxos, persistência, retenção e limites aceitos.
-- [Protocolos](PROTOCOLOS.md): mensagens, codecs, cursores, deltas, snapshots e RPC.
+- [Decisões e arquitetura](docs/DECISOES.md): responsabilidades, fluxos, persistência, retenção e limites aceitos.
+- [Protocolos](docs/PROTOCOLOS.md): mensagens, codecs, cursores, deltas, snapshots e RPC.
 - [Biblioteca](docs/BIBLIOTECA.md): API, contextos, criação e recuperação.
 - [Comandos e flags](docs/COMANDOS.md): broker, cliente e gerador de carga.
 - [Casos de teste](docs/CASOS_DE_TESTE.md): fanout, exclusão, falhas e recuperação persistente.
 - [Avaliação de desempenho](docs/AVALIACAO_DESEMPENHO.md): cenários, estatísticas, gráficos e relatório.
-- [Situação e próximos passos](PROXIMOS_PASSOS_SERVIDOR.md) e [critérios de evolução](MELHORIAS.md).
 
 ```bash
 go test ./...

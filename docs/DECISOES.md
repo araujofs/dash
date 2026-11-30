@@ -193,8 +193,7 @@ Não fazem parte do projeto atual: execução distribuída em máquinas diferent
 
 ## Documentação de uso
 
-- [Comandos e flags](docs/COMANDOS.md).
-- [Biblioteca e ciclo de vida](docs/BIBLIOTECA.md).
-- [Casos de teste com os executáveis](docs/CASOS_DE_TESTE.md).
-- [Metodologia, métricas, gráficos e relatório](docs/AVALIACAO_DESEMPENHO.md).
-- [Situação do trabalho e próximos passos](PROXIMOS_PASSOS_SERVIDOR.md).
+- [Comandos e flags](COMANDOS.md).
+- [Biblioteca e ciclo de vida](BIBLIOTECA.md).
+- [Casos de teste com os executáveis](CASOS_DE_TESTE.md).
+- [Metodologia, métricas, gráficos e relatório](AVALIACAO_DESEMPENHO.md).

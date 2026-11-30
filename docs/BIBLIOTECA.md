@@ -1,6 +1,6 @@
 # Uso da biblioteca Go
 
-Os pacotes públicos são `dash/client`, `dash/server` e `dash/message`. Os executáveis ficam em `cmd/`; configuração fixa e instrumentos de carga em `internal/` são detalhes internos. Este documento descreve o contrato de uso. O formato das mensagens está em [PROTOCOLOS.md](../PROTOCOLOS.md) e as escolhas de consistência em [DECISOES.md](../DECISOES.md).
+Os pacotes públicos são `dash/client`, `dash/server` e `dash/message`. Os executáveis ficam em `cmd/`; configuração fixa e instrumentos de carga em `internal/` são detalhes internos. Este documento descreve o contrato de uso. O formato das mensagens está em [PROTOCOLOS.md](PROTOCOLOS.md) e as escolhas de consistência em [DECISOES.md](DECISOES.md).
 
 ## Ciclo de vida do cliente
 
@@ -101,7 +101,7 @@ Esse trecho usa os imports `context`, `errors` e `dash/server`. Os outros dois b
 
 Persistem catálogo, identidades e exclusões lógicas. Sessões, inscrições de rede e publicações não são duráveis. Reinicie os mesmos três diretórios para testar recuperação persistente. O failover prioriza disponibilidade sem quórum e aceita donos simultâneos em partições; consulte as decisões antes de interpretar consistência em um experimento.
 
-Tombstones e o diretório de tópicos conhecidos permanecem retidos em disco e memória, sem TTL ou coleta automática. Esse custo é aceito para os três brokers locais e pode aumentar tamanho de snapshot, carregamento e custo das gravações conforme tópicos são criados/excluídos. Não remova esses registros manualmente: o reconciliador usa os tópicos conhecidos para recuperação, e sem a exclusão poderia recriá-los. A regra vigente está em [Retenção de tombstones e do diretório conhecido](../DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido).
+Tombstones e o diretório de tópicos conhecidos permanecem retidos em disco e memória, sem TTL ou coleta automática. Esse custo é aceito para os três brokers locais e pode aumentar tamanho de snapshot, carregamento e custo das gravações conforme tópicos são criados/excluídos. Não remova esses registros manualmente: o reconciliador usa os tópicos conhecidos para recuperação, e sem a exclusão poderia recriá-los. A regra vigente está em [Retenção de tombstones e do diretório conhecido](DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido).
 
 O carregamento local não impõe uma barreira de admissão por versão do cluster. Um broker pode anunciar uma cópia atrasada antes de aprender a exclusão; o tombstone prevalece após convergência. O cursor atual identifica o histórico por origem e não serve como autorização de coleta.
 

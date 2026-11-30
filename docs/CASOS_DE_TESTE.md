@@ -136,7 +136,7 @@ for path in sorted(Path('results/manual-01/state').glob('broker-*/catalog.json')
 PYTHON
 ```
 
-Esperado: as rotas dos tópicos excluídos desaparecem, mas suas exclusões permanecem no catálogo e são recuperadas depois do reinício. As contagens podem aumentar mesmo sem aumento no total de tópicos ativos. Os journals têm retenção limitada; isso não impõe limite a `known`/`removed`. O custo é aceito no [escopo atual](../DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido). Não apague registros para fazer o teste passar.
+Esperado: as rotas dos tópicos excluídos desaparecem, mas suas exclusões permanecem no catálogo e são recuperadas depois do reinício. As contagens podem aumentar mesmo sem aumento no total de tópicos ativos. Os journals têm retenção limitada; isso não impõe limite a `known`/`removed`. O custo é aceito no [escopo atual](DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido). Não apague registros para fazer o teste passar.
 
 ## Cenários automáticos de desempenho
 

@@ -173,7 +173,7 @@ Sempre apresente `publish_errors`, `generator_dropped` e `loss_percent` juntos. 
 
 ## Retenção de metadata nos experimentos
 
-O projeto conserva tombstones e tópicos conhecidos sem expiração ou coleta automática, conforme [DECISOES.md](../DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido). Cada mutação durável regrava o checkpoint JSON completo. Esse estado pode aumentar memória/disco, tempo de snapshot e custo de alterações de catálogo.
+O projeto conserva tombstones e tópicos conhecidos sem expiração ou coleta automática, conforme [DECISOES.md](DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido). Cada mutação durável regrava o checkpoint JSON completo. Esse estado pode aumentar memória/disco, tempo de snapshot e custo de alterações de catálogo.
 
 O runner cria estado novo entre execuções para evitar que históricos diferentes de tópicos confundam uma comparação de taxa, fanout ou payload. Dentro do mesmo cenário, um broker reiniciado usa o disco preservado, exercitando recuperação real. Usar `load` diretamente contra brokers já utilizados mantém seu histórico de tópicos; registre essa diferença ao comparar resultados.
 
