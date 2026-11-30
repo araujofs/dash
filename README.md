@@ -1,18 +1,6 @@
 # dash
 Middleware pub/sub simples.
 
-## Demonstração local
-
-Na raiz do repositório, com Go 1.27.1, execute o comando abaixo.
-
-```sh
-go run ./cmd/demo
-```
-
-A demonstração inicia três brokers em processos separados, cria o tópico `pedidos` e mantém um publicador e um assinante ativos. O terminal mostra qual broker entrega a mensagem antes da queda, qual assume o tópico e qual volta a entregar após o reinício do original com o mesmo catálogo. O `LogicalID` permanece igual nas três entregas.
-
-O comando escolhe portas locais e usa um diretório temporário para os catálogos. A sincronização entre brokers usa intervalos mais curtos nesta demonstração. Ao terminar, o comando encerra os processos e remove os dados temporários.
-
 ## RPC entre brokers
 
 O servidor oferece ping e sincronização de metadata com `net/rpc`, em uma porta separada do controle dos clientes. Alterações usam deltas; brokers novos ou muito atrasados recebem um snapshot paginado e depois os deltas posteriores. O catálogo remoto é separado dos tópicos hospedados. O reconciliador cria hospedagens locais apenas quando o broker é selecionado para recuperar um tópico.
