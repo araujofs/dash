@@ -66,7 +66,7 @@ func (s *Server) ListenUDP(ctx context.Context) error {
 // readUDP receives and decodes publications from one socket.
 func (s *Server) readUDP(ctx context.Context, conn *net.UDPConn, workers *sync.WaitGroup) error {
 	defer conn.SetReadDeadline(time.Time{})
-	data := make([]byte, consts.MAX_DATA_MESSAGE_SIZE)
+	data := make([]byte, consts.MAX_SEND_MESSAGE_SIZE)
 	for ctx.Err() == nil {
 		if err := conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
 			return err
@@ -99,13 +99,12 @@ func (s *Server) forwardUDP(ctx context.Context, conn *net.UDPConn, msg message.
 	if sender == nil {
 		return
 	}
-	msg.Operation = message.FORWARDING
-	msg.Name = sender.Name
 	topic := s.topicsByID[msg.Topic]
-	if topic == nil {
+	if topic == nil || topic.LogicalID != msg.LogicalID {
 		return
 	}
-	msg.LogicalID = topic.LogicalID
+	msg.Operation = message.FORWARDING
+	msg.Name = sender.Name
 	for _, client := range topic.Clients {
 		if client == nil || client.UdpAddr == nil || s.Clients[client.Name] != client {
 			continue

@@ -148,11 +148,10 @@ func TestCreateTopic(t *testing.T) {
 
 func TestTopicAndSubscriptionOperations(t *testing.T) {
 	tests := []struct {
-		name    string
-		op      message.Operation
-		payload string
+		name string
+		op   message.Operation
 	}{
-		{name: "delete", op: message.DEL, payload: testTopicRoute.LogicalID},
+		{name: "delete", op: message.DEL},
 		{name: "subscribe", op: message.SUB},
 		{name: "unsubscribe", op: message.UNSUB},
 	}
@@ -195,7 +194,7 @@ func TestTopicAndSubscriptionOperations(t *testing.T) {
 					}
 				}
 				checkOperationError(t, err, wantErr)
-				checkBrokerRequest(t, requests, test.op, testTopicRoute.TopicID, test.payload)
+				checkBrokerRequest(t, requests, test.op, testTopicRoute.TopicID, key)
 				select {
 				case req := <-requests:
 					t.Fatalf("unexpected extra request: %+v", req)
@@ -212,7 +211,7 @@ func TestUnsubscribeByNameWhileRouteIsUnavailable(t *testing.T) {
 	if err := c.Subscribe(t.Context(), testTopicRoute.Name); err != nil {
 		t.Fatal(err)
 	}
-	checkBrokerRequest(t, requests, message.SUB, testTopicRoute.TopicID, "")
+	checkBrokerRequest(t, requests, message.SUB, testTopicRoute.TopicID, testTopicRoute.LogicalID)
 
 	base := c.MetadataCursor()
 	next := base
@@ -229,7 +228,7 @@ func TestUnsubscribeByNameWhileRouteIsUnavailable(t *testing.T) {
 	if err := c.Unsubscribe(t.Context(), testTopicRoute.Name); err != nil {
 		t.Fatal(err)
 	}
-	checkBrokerRequest(t, requests, message.UNSUB, testTopicRoute.TopicID, "")
+	checkBrokerRequest(t, requests, message.UNSUB, testTopicRoute.TopicID, testTopicRoute.LogicalID)
 	if _, wanted := c.desired[testTopicRoute.LogicalID]; wanted {
 		t.Fatal("unsubscribed topic is still wanted")
 	}
@@ -251,6 +250,31 @@ func TestUnsubscribeByNameWhileRouteIsUnavailable(t *testing.T) {
 	case req := <-requests:
 		t.Fatalf("unexpected request after the route returned: %+v", req)
 	default:
+	}
+}
+
+func TestRecoverMovesSubscriptionUsingLogicalID(t *testing.T) {
+	c := clientWithTestRoute()
+	requests := attachTestBroker(t, c, testBrokerAddr, []byte{0})
+	key := testTopicRoute.LogicalID
+	if err := c.Subscribe(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	checkBrokerRequest(t, requests, message.SUB, testTopicRoute.TopicID, key)
+
+	moved := testTopicRoute
+	moved.TopicID++
+	c.acceptRoutes(message.NormalizeRoutes(message.RouteTable{
+		Routes:  []message.TopicRoute{moved},
+		Brokers: []message.BrokerEndpoint{{ID: 1, TCPAddr: testBrokerAddr, Available: true}},
+	}))
+	if err := c.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkBrokerRequest(t, requests, message.UNSUB, testTopicRoute.TopicID, key)
+	checkBrokerRequest(t, requests, message.SUB, moved.TopicID, key)
+	if !c.SubscriptionReady(key) {
+		t.Fatal("subscription was not restored on the new route")
 	}
 }
 

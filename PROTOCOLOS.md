@@ -44,7 +44,7 @@ A aplicação deve levar em conta que os bytes estão sendo enviados de maneira 
   - DEL
   - PING
 - `UPD_META` usa lotes Protobuf e confirmação por cursor, conforme a seção de metadata; não usa status `[0]`/`[1]`.
-- `SUB` identifica o cliente pela sessão estabelecida em `IDENTIFY` e usa o ID local do tópico no header; não é necessário repetir o nome no payload.
+- `SUB` e `UNSUB` identificam o cliente pela sessão estabelecida em `IDENTIFY`. A requisição leva o ID local do tópico no header e o `LogicalID` no payload.
 - GET_META deve retornar e UPD_META deve enviar os seguintes dados:
   - Brokers ativos
     - Tópicos
@@ -67,17 +67,17 @@ A aplicação deve levar em conta que os bytes estão sendo enviados de maneira 
   - Operação - 1 byte
   - Tópico - 2 bytes
   - ID do cliente remetente - 8 bytes (`uint64`, Big Endian)
-- Somente `FORWARDING` acrescenta os seguintes campos após o ID:
+- Campos adicionais de `FORWARDING`, na ordem:
   - Tamanho do nome do usuário - 1 byte, de 0 a 255, contando bytes UTF-8
   - Tamanho do ID lógico do tópico - 1 byte, de 1 a 255, contando bytes UTF-8
   - Nome do usuário - quantidade de bytes indicada pelo campo anterior
   - ID lógico do tópico (`LogicalID`) - quantidade de bytes indicada pelo tamanho do ID lógico
 - Nomes cadastrados têm no máximo 255 bytes, conforme a capacidade do campo de tamanho em `FORWARDING`, e cabem no payload de `IDENTIFY`.
-- Layout de `SEND`: `[operação: 1][tópico: 2][ID do cliente: 8][payload: restante]`. Não há campo de nome nem tamanho de nome; o payload começa imediatamente após o ID. O cabeçalho tem 11 bytes e a mensagem completa pode ter até 2059 bytes.
+- Layout de `SEND` — `[operação: 1][tópico: 2][ID do cliente: 8][tamanho do ID lógico: 1][ID lógico: L][payload: restante]`. A mensagem completa pode ter até `12 + L + 2048` bytes.
 - Layout de `FORWARDING` — `[operação: 1][tópico: 2][ID do cliente: 8][tamanho do nome: 1][tamanho do ID lógico: 1][nome: N][ID lógico: L][payload: restante]`. A mensagem completa pode ter até `13 + N + L + 2048` bytes.
-- O limite de 2048 bytes do payload é independente dos tamanhos do nome e do ID lógico. O codec exige um ID lógico UTF-8 completo no `FORWARDING`.
+- O limite de 2048 bytes do payload é independente dos tamanhos do nome e do ID lógico. O codec exige um ID lógico UTF-8 completo de 1 a 255 bytes nos dois formatos.
 - Em `SEND`, o cliente deve preencher seu ID obtido por `IDENTIFY`. O servidor identifica o remetente exclusivamente por esse ID; IDs zero, desconhecidos ou removidos são descartados.
-- O cliente consulta os metadados para localizar o broker responsável pelo tópico e envia `SEND` diretamente a ele. Brokers não roteiam nem encaminham publicações entre si.
+- O cliente consulta os metadados para localizar o broker responsável pelo tópico e envia `SEND` com o ID local e o `LogicalID` da rota. O broker confere os dois IDs antes de enfileirar a publicação e descarta os datagramas com rota divergente. A entrega usa UDP sem confirmação.
 - O endereço UDP de origem não é usado para identificar o remetente. `Client.UdpAddr` continua sendo o destino usado para enviar mensagens aos inscritos.
 - Em `FORWARDING`, o servidor preenche `Name` com o nome cadastrado do remetente e `LogicalID` com a identidade do tópico encaminhado. `Receive()` devolve essa identidade à aplicação. Atualize cliente e broker juntos ao adotar o novo formato.
 - O cliente obtém seu ID pela operação de controle `IDENTIFY` e o envia no cabeçalho de cada mensagem UDP.
@@ -261,12 +261,12 @@ Todas as operações exigem uma sessão identificada, exceto `IDENTIFY`. Erros d
 | `REGISTER_UDP` | Tópico 0; porta UDP em 2 bytes Big Endian | `[0]` |
 | `ADD` | Tópico 0; nome do tópico no payload | `[0][ID local uint16 Big Endian][LogicalID UTF-8]` |
 | `DEL` | ID local no header; `LogicalID` UTF-8 no payload | `[0]` |
-| `SUB` / `UNSUB` | ID local no header; sessão determina o cliente | `[0]` |
+| `SUB` / `UNSUB` | ID local no header; `LogicalID` UTF-8 no payload | `[0]` |
 | `PING` | Payload vazio | `[0]` |
 
 `REGISTER_UDP` combina a porta enviada com o IP observado na conexão TCP. Ele não determina a identidade de `SEND`, que continua sendo o ID do header. Redes com tradução de porta UDP exigem uma extensão futura de registro.
 
-`SUB` e `UNSUB` são idempotentes no atendimento TCP para permitir repetição após reconexão. Os métodos Go de inscrição por nome continuam retornando erro para inscrições duplicadas ou remoções inexistentes. Desconectar um cliente retira suas inscrições e encerra seu worker, preservando os tópicos para reconexão.
+`SUB` e `UNSUB` conferem o `LogicalID` do tópico sob o mesmo bloqueio usado para alterar a inscrição. O broker rejeita uma rota desatualizada quando os IDs correspondem a tópicos diferentes. Para uma rota válida, as operações TCP são idempotentes e podem ser repetidas após reconexão. Os métodos Go de inscrição por nome continuam retornando erro para inscrições duplicadas ou remoções inexistentes. Desconectar um cliente retira suas inscrições e encerra seu worker, preservando os tópicos para reconexão.
 
 `DEL` exige o `LogicalID` e verifica se ele corresponde ao tópico que ocupa o ID local. A conferência da identidade, a verificação do proprietário e a exclusão ocorrem sob o mesmo bloqueio do broker. Se a rota estiver desatualizada ou o payload estiver vazio, o broker devolve um erro.
 

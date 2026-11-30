@@ -13,7 +13,7 @@ type DataMessage struct {
 	Topic     uint16
 	ClientID  uint64
 	Name      string // Only carried by FORWARDING; populated from the server's client registry.
-	LogicalID string // Only carried by FORWARDING; identifies the topic across brokers.
+	LogicalID string // Identifies the topic across brokers in SEND and FORWARDING.
 	Payload   string
 }
 
@@ -23,6 +23,17 @@ func NewMessage(operation Operation, topic uint16, clientID uint64, payload stri
 		Topic:     topic,
 		ClientID:  clientID,
 		Payload:   payload,
+	}
+}
+
+func dataHeaderSize(operation Operation) int {
+	switch operation {
+	case SEND:
+		return consts.SEND_HEADERS_SIZE
+	case FORWARDING:
+		return consts.FORWARDING_HEADERS_SIZE
+	default:
+		return consts.HEADERS_SIZE
 	}
 }
 
@@ -38,22 +49,26 @@ func DecodeDataMessage(bytes []byte) (*DataMessage, error) {
 	topic := binary.BigEndian.Uint16(bytes[1:3])
 	clientID := binary.BigEndian.Uint64(bytes[3:11])
 
-	payloadStart := consts.HEADERS_SIZE
+	headerSize := dataHeaderSize(operation)
+	payloadStart := headerSize
 	var name, logicalID string
-	if operation == FORWARDING {
-		if len(bytes) < consts.FORWARDING_HEADERS_SIZE {
-			return nil, fmt.Errorf("incomplete forwarding header")
+	if headerSize > consts.HEADERS_SIZE {
+		if len(bytes) < headerSize {
+			return nil, fmt.Errorf("incomplete data message header")
 		}
-		nameEnd := consts.FORWARDING_HEADERS_SIZE + int(bytes[consts.HEADERS_SIZE])
-		payloadStart = nameEnd + int(bytes[consts.HEADERS_SIZE+1])
+		logicalIDStart := headerSize
+		if operation == FORWARDING {
+			logicalIDStart += int(bytes[consts.HEADERS_SIZE])
+		}
+		payloadStart = logicalIDStart + int(bytes[headerSize-1])
 		if len(bytes) < payloadStart {
-			return nil, fmt.Errorf("incomplete client name or topic logical ID in forwarding message")
+			return nil, fmt.Errorf("incomplete name or topic logical ID in data message")
 		}
-		id := bytes[nameEnd:payloadStart]
+		id := bytes[logicalIDStart:payloadStart]
 		if len(id) == 0 || !utf8.Valid(id) {
-			return nil, fmt.Errorf("invalid topic logical ID in forwarding message")
+			return nil, fmt.Errorf("invalid topic logical ID in data message")
 		}
-		name = string(bytes[consts.FORWARDING_HEADERS_SIZE:nameEnd])
+		name = string(bytes[headerSize:logicalIDStart])
 		logicalID = string(id)
 	}
 	payloadEnd := min(len(bytes), payloadStart+consts.MAX_DATA_PAYLOAD_SIZE)
@@ -63,33 +78,39 @@ func DecodeDataMessage(bytes []byte) (*DataMessage, error) {
 	return msg, nil
 }
 
-// Encode returns nil when a FORWARDING message has an invalid logical topic ID.
+// Encode returns nil when SEND or FORWARDING has an invalid logical topic ID.
 func (d DataMessage) Encode() []byte {
-	headersSize := consts.HEADERS_SIZE
-	nameSize := 0
-	if d.Operation == FORWARDING {
-		if d.LogicalID == "" || len(d.LogicalID) > consts.MAX_LOGICAL_ID_SIZE || !utf8.ValidString(d.LogicalID) {
+	headerSize := dataHeaderSize(d.Operation)
+	logicalIDSize := 0
+	if headerSize > consts.HEADERS_SIZE {
+		logicalIDSize = len(d.LogicalID)
+		if logicalIDSize == 0 || logicalIDSize > consts.MAX_LOGICAL_ID_SIZE || !utf8.ValidString(d.LogicalID) {
 			return nil
 		}
-		nameSize = min(len(d.Name), consts.MAX_CLIENT_NAME_SIZE)
-		headersSize = consts.FORWARDING_HEADERS_SIZE + nameSize + len(d.LogicalID)
 	}
+	nameSize := 0
+	if d.Operation == FORWARDING {
+		nameSize = min(len(d.Name), consts.MAX_CLIENT_NAME_SIZE)
+	}
+	logicalIDStart := headerSize + nameSize
+	payloadStart := logicalIDStart + logicalIDSize
 	payloadSize := min(len(d.Payload), consts.MAX_DATA_PAYLOAD_SIZE)
-	bytes := make([]byte, headersSize+payloadSize)
+	bytes := make([]byte, payloadStart+payloadSize)
 
 	bytes[0] = byte(d.Operation)
 	binary.BigEndian.PutUint16(bytes[1:3], d.Topic)
 	binary.BigEndian.PutUint64(bytes[3:11], d.ClientID)
 	if d.Operation == FORWARDING {
 		bytes[consts.HEADERS_SIZE] = byte(nameSize)
-		bytes[consts.HEADERS_SIZE+1] = byte(len(d.LogicalID))
-		nameEnd := consts.FORWARDING_HEADERS_SIZE + nameSize
-		copy(bytes[consts.FORWARDING_HEADERS_SIZE:nameEnd], d.Name)
-		copy(bytes[nameEnd:headersSize], d.LogicalID)
+		copy(bytes[headerSize:logicalIDStart], d.Name)
+	}
+	if logicalIDSize > 0 {
+		bytes[headerSize-1] = byte(logicalIDSize)
+		copy(bytes[logicalIDStart:payloadStart], d.LogicalID)
 	}
 
 	// The destination slice limits the number of payload bytes copied.
-	copy(bytes[headersSize:], d.Payload)
+	copy(bytes[payloadStart:], d.Payload)
 
 	return bytes
 }

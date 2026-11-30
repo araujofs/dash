@@ -14,10 +14,11 @@ import (
 	"unicode/utf8"
 )
 
-func (s *Server) ownsTopicID(id uint16) bool {
+func (s *Server) ownsTopic(id uint16, logicalID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.topicsByID[id] != nil
+	topic := s.topicsByID[id]
+	return topic != nil && topic.LogicalID == logicalID
 }
 
 // Run starts all three services and closes them together on cancellation/failure.
@@ -250,7 +251,11 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 				}
 				result = []byte{0}
 			case message.SUB, message.UNSUB:
-				operationErr = s.subscriptionByID(req.Topic, client, req.Operation == message.SUB)
+				if len(req.Payload) == 0 || !utf8.Valid(req.Payload) {
+					operationErr = fmt.Errorf("invalid topic logical ID")
+				} else {
+					operationErr = s.subscriptionByID(req.Topic, string(req.Payload), client, req.Operation == message.SUB)
+				}
 				result = []byte{0}
 			default:
 				operationErr = fmt.Errorf("unsupported control operation")
@@ -285,11 +290,11 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 	}
 }
 
-func (s *Server) subscriptionByID(id uint16, client *Client, add bool) error {
+func (s *Server) subscriptionByID(id uint16, logicalID string, client *Client, add bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	topic := s.topicsByID[id]
-	if topic == nil {
+	if topic == nil || topic.LogicalID != logicalID {
 		return fmt.Errorf("topic does not exist or has moved")
 	}
 	if s.Clients[client.Name] != client {

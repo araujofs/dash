@@ -21,13 +21,13 @@ func TestDataMessageRoundTrip(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					headersSize, wantName, wantLogicalID := 11, "", ""
+					headersSize, wantName := 12+len(logicalID), ""
 					if operation == FORWARDING {
 						headersSize = 13 + len(name) + len(logicalID)
-						wantName, wantLogicalID = name, logicalID
+						wantName = name
 					}
 					want := payload[:min(len(payload), 2048)]
-					if decoded.Operation != operation || decoded.Topic != 42 || decoded.ClientID != clientID || decoded.Name != wantName || decoded.LogicalID != wantLogicalID || decoded.Payload != want {
+					if decoded.Operation != operation || decoded.Topic != 42 || decoded.ClientID != clientID || decoded.Name != wantName || decoded.LogicalID != logicalID || decoded.Payload != want {
 						t.Fatalf("unexpected decoded message: %+v", decoded)
 					}
 					if len(encoded) != headersSize+len(want) {
@@ -60,7 +60,7 @@ func TestDataMessageHeaderLayout(t *testing.T) {
 		operation Operation
 		want      []byte
 	}{
-		{SEND, []byte{byte(SEND), 0x12, 0x34, 1, 2, 3, 4, 5, 6, 7, 8, 'h', 'i'}},
+		{SEND, []byte{byte(SEND), 0x12, 0x34, 1, 2, 3, 4, 5, 6, 7, 8, 3, 'k', 'e', 'y', 'h', 'i'}},
 		{FORWARDING, []byte{byte(FORWARDING), 0x12, 0x34, 1, 2, 3, 4, 5, 6, 7, 8, 3, 3, 'b', 'o', 'b', 'k', 'e', 'y', 'h', 'i'}},
 	} {
 		msg := NewMessage(tt.operation, 0x1234, 0x0102030405060708, "hi")
@@ -72,36 +72,41 @@ func TestDataMessageHeaderLayout(t *testing.T) {
 	}
 }
 
-func TestDecodeIncompleteForwardingHeader(t *testing.T) {
-	msg := NewMessage(FORWARDING, 1, 42, "")
-	msg.Name = "abc"
-	msg.LogicalID = "orders-key"
-	encoded := msg.Encode()
-	for size := consts.HEADERS_SIZE; size < len(encoded); size++ {
-		if _, err := DecodeDataMessage(encoded[:size]); err == nil {
-			t.Fatalf("accepted an incomplete forwarding header of %d bytes", size)
+func TestDecodeIncompleteDataHeader(t *testing.T) {
+	for _, operation := range []Operation{SEND, FORWARDING} {
+		msg := NewMessage(operation, 1, 42, "")
+		msg.Name = "abc"
+		msg.LogicalID = "orders-key"
+		encoded := msg.Encode()
+		for size := consts.HEADERS_SIZE; size < len(encoded); size++ {
+			if _, err := DecodeDataMessage(encoded[:size]); err == nil {
+				t.Fatalf("operation %d accepted an incomplete header of %d bytes", operation, size)
+			}
 		}
 	}
 }
 
-func TestForwardingRequiresValidLogicalID(t *testing.T) {
-	msg := NewMessage(FORWARDING, 1, 42, "")
-	for _, invalid := range []string{"", "\xff", strings.Repeat("i", consts.MAX_LOGICAL_ID_SIZE+1)} {
-		msg.LogicalID = invalid
-		if packet := msg.Encode(); packet != nil {
-			t.Fatalf("encoded an invalid logical ID %q", invalid)
+func TestDataMessageRequiresValidLogicalID(t *testing.T) {
+	for _, operation := range []Operation{SEND, FORWARDING} {
+		msg := NewMessage(operation, 1, 42, "")
+		for _, invalid := range []string{"", "\xff", strings.Repeat("i", consts.MAX_LOGICAL_ID_SIZE+1)} {
+			msg.LogicalID = invalid
+			if packet := msg.Encode(); packet != nil {
+				t.Fatalf("operation %d encoded an invalid logical ID %q", operation, invalid)
+			}
 		}
-	}
 
-	msg.LogicalID = "a"
-	packet := msg.Encode()
-	packet[len(packet)-1] = 0xff
-	if _, err := DecodeDataMessage(packet); err == nil {
-		t.Fatal("decoded a logical ID with invalid UTF-8")
-	}
-	packet[consts.HEADERS_SIZE+1] = 0
-	if _, err := DecodeDataMessage(packet[:consts.FORWARDING_HEADERS_SIZE]); err == nil {
-		t.Fatal("decoded a forwarding message without a logical ID")
+		msg.LogicalID = "a"
+		packet := msg.Encode()
+		idStart := len(packet) - 1
+		packet[idStart] = 0xff
+		if _, err := DecodeDataMessage(packet); err == nil {
+			t.Fatalf("operation %d decoded a logical ID with invalid UTF-8", operation)
+		}
+		packet[idStart-1] = 0
+		if _, err := DecodeDataMessage(packet[:idStart]); err == nil {
+			t.Fatalf("operation %d decoded a message without a logical ID", operation)
+		}
 	}
 }
 

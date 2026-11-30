@@ -107,13 +107,14 @@ func (c *Client) HandleMessages(ctx context.Context, conn *net.UDPConn) error {
 		c.mu.Lock()
 		addr, server := c.UdpAddr, c.server
 		c.mu.Unlock()
-		if server != nil && !server.ownsTopicID(item.Value().Topic) {
+		msg := item.Value()
+		if server != nil && !server.ownsTopic(msg.Topic, msg.LogicalID) {
 			continue
 		}
 		if addr == nil {
 			continue
 		}
-		packet := item.Value().Encode()
+		packet := msg.Encode()
 		if packet == nil {
 			continue
 		}

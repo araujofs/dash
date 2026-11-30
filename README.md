@@ -88,7 +88,7 @@ Os limites de TCP e UDP agora se aplicam somente ao payload. Prefixos e headers 
 | Mensagem | Payload máximo | Prefixo e headers | Tamanho máximo completo |
 | --- | --- | --- | --- |
 | Controle TCP | 256 bytes | 4 bytes de prefixo + 3 bytes de headers | 263 bytes |
-| UDP `SEND` | 2048 bytes | 11 bytes | 2059 bytes |
+| UDP `SEND` | 2048 bytes | 12 bytes + ID lógico do tópico | 2315 bytes |
 | UDP `FORWARDING` | 2048 bytes | 13 bytes + nome do remetente + ID lógico do tópico | 2571 bytes |
 
 Os tamanhos estão centralizados em `consts/consts.go`. `MAX_DATA_MESSAGE_SIZE` representa o maior datagrama possível, incluindo os headers de `FORWARDING`, e dimensiona o buffer de recepção UDP.
@@ -119,17 +119,17 @@ As operações continuam usando `DataMessage`, mas `Operation` determina quais c
 
 ```text
 SEND:
-[operação: 1][tópico: 2][ClientID: 8][payload: até 2048]
+[operação: 1][tópico: 2][ClientID: 8][tamanho do ID lógico: 1][ID lógico: L][payload: até 2048]
 
 FORWARDING:
 [operação: 1][tópico: 2][ClientID: 8][tamanho do nome: 1][tamanho do ID lógico: 1][nome: N][ID lógico: L][payload: até 2048]
 ```
 
-- `SEND` deixou de transmitir tanto o nome quanto seu campo de tamanho. Mesmo que `DataMessage.Name` esteja preenchido em memória, o encoder não o inclui em `SEND`.
+- Em `SEND`, o cliente envia o ID local e o `LogicalID` do tópico. O broker verifica os dois e descarta publicações com rota divergente.
 - Em `FORWARDING`, o broker preenche `Name` com o nome cadastrado do remetente e `LogicalID` com a identidade do tópico. Use `msg.LogicalID` para identificar o tópico retornado por `Receive`, inclusive após a mudança de broker. Atualize cliente e broker juntos para usar esse formato.
 - O nome cadastrado continua limitado a 255 bytes, compatível com o campo de tamanho de 1 byte do encaminhamento.
 - O encoder e o decoder UDP preservam os 2048 bytes de um payload válido, além do nome e do ID lógico em `FORWARDING`.
-- O decoder rejeita cabeçalhos incompletos e exige um ID lógico UTF-8 com 1 a 255 bytes em `FORWARDING`.
+- O decoder rejeita cabeçalhos incompletos e exige um ID lógico UTF-8 com 1 a 255 bytes em `SEND` e `FORWARDING`.
 
 O construtor deixou de receber o nome. A assinatura atual é:
 
@@ -141,6 +141,7 @@ Exemplo de publicação:
 
 ```go
 msg := message.NewMessage(message.SEND, topicID, clientID, "message")
+msg.LogicalID = logicalID
 packet := msg.Encode()
 ```
 
@@ -155,6 +156,6 @@ Os testes foram ampliados para cobrir:
 - Omissão do nome em `SEND`, nomes UTF-8 e rejeição de headers incompletos em `FORWARDING`.
 - Payloads UDP de 2048 bytes e truncamento do excesso, sem descontar os headers.
 - Limite de 255 bytes para nomes cadastrados.
-- Encaminhamento de um `SEND` de 2059 bytes, preservando o payload inteiro e incluindo nome cadastrado e ID lógico no `FORWARDING`.
+- Rejeição de publicações com ID local reutilizado e preservação de todo o payload de 2048 bytes em uma publicação válida.
 
 A implementação foi validada com `go test -race ./...` após essas alterações.

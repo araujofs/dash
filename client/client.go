@@ -387,9 +387,9 @@ func (c *Client) Recover(ctx context.Context) error {
 			continue
 		}
 		if bound && !old.session.closed() {
-			_, _ = c.request(ctx, old.session, message.UNSUB, old.topic, nil)
+			_, _ = c.request(ctx, old.session, message.UNSUB, old.topic, []byte(key))
 		}
-		reply, err := c.request(ctx, s, message.SUB, r.TopicID, nil)
+		reply, err := c.request(ctx, s, message.SUB, r.TopicID, []byte(key))
 		if err == nil {
 			err = responseError(reply)
 		}
@@ -491,7 +491,7 @@ func (c *Client) Unsubscribe(ctx context.Context, topic string) error {
 	delete(c.bindings, key)
 	c.mu.Unlock()
 	if ok && !binding.session.closed() {
-		reply, err := c.request(ctx, binding.session, message.UNSUB, binding.topic, nil)
+		reply, err := c.request(ctx, binding.session, message.UNSUB, binding.topic, []byte(key))
 		if err != nil {
 			return err
 		}
@@ -548,7 +548,13 @@ func (c *Client) Publish(ctx context.Context, topic, payload string) error {
 	if udp == nil {
 		return fmt.Errorf("UDP socket is not connected")
 	}
-	_, err = udp.WriteToUDP(message.NewMessage(message.SEND, r.TopicID, s.clientID, payload).Encode(), addr)
+	msg := message.NewMessage(message.SEND, r.TopicID, s.clientID, payload)
+	msg.LogicalID = r.LogicalID
+	packet := msg.Encode()
+	if packet == nil {
+		return fmt.Errorf("invalid topic logical ID")
+	}
+	_, err = udp.WriteToUDP(packet, addr)
 	return err
 }
 func (c *Client) Receive(ctx context.Context) (*message.DataMessage, error) {

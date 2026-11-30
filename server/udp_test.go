@@ -76,10 +76,26 @@ func TestListenUDPMultipleChannels(t *testing.T) {
 		recipients = append(recipients, conn)
 		clients = append(clients, client)
 	}
+	s.TopicSeq = NewIDSequence(uint16(1))
+	if err := s.AddTopic("original", clients[0]); err != nil {
+		t.Fatal(err)
+	}
+	original := s.Topics["original"]
+	if err := s.RemoveTopic("original", clients[0]); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.AddTopic("updates", clients[0]); err != nil {
 		t.Fatal(err)
 	}
 	topic := s.Topics["updates"]
+	if topic.Id != original.Id || topic.LogicalID == original.LogicalID {
+		t.Fatal("expected the new topic to reuse only the local ID")
+	}
+	publication := func(topicID uint16, logicalID string, clientID uint64, payload string) []byte {
+		msg := message.NewMessage(message.SEND, topicID, clientID, payload)
+		msg.LogicalID = logicalID
+		return msg.Encode()
+	}
 	loop := message.NewMessage(message.FORWARDING, topic.Id, publisherClient.Id, "loop")
 	loop.LogicalID = topic.LogicalID
 	for _, client := range clients {
@@ -101,9 +117,10 @@ func TestListenUDPMultipleChannels(t *testing.T) {
 				{byte(message.SEND), 0, byte(topic.Id), 5, 'a'},
 				message.NewMessage(message.PING, topic.Id, publisherClient.Id, "control").Encode(),
 				loop.Encode(),
-				message.NewMessage(message.SEND, topic.Id+1, publisherClient.Id, "unknown topic").Encode(),
-				message.NewMessage(message.SEND, topic.Id, 0, "zero ID").Encode(),
-				message.NewMessage(message.SEND, topic.Id, ^uint64(0), "unknown ID").Encode(),
+				publication(topic.Id+1, topic.LogicalID, publisherClient.Id, "unknown topic"),
+				publication(topic.Id, topic.LogicalID, 0, "zero ID"),
+				publication(topic.Id, topic.LogicalID, ^uint64(0), "unknown ID"),
+				publication(original.Id, original.LogicalID, publisherClient.Id, "stale route"),
 			} {
 				if _, err := publisher.WriteToUDP(data, channel.udpAddr); err != nil {
 					t.Error(err)
@@ -111,12 +128,12 @@ func TestListenUDPMultipleChannels(t *testing.T) {
 				}
 			}
 			for i := range perChannel {
-				msg := message.NewMessage(message.SEND, topic.Id, publisherClient.Id, fmt.Sprintf("channel-%d/message-%d", index, i))
+				packet := publication(topic.Id, topic.LogicalID, publisherClient.Id, fmt.Sprintf("channel-%d/message-%d", index, i))
 				socket := publisher
 				if i%2 == 1 {
 					socket = alternatePublisher
 				}
-				if _, err := socket.WriteToUDP(msg.Encode(), channel.udpAddr); err != nil {
+				if _, err := socket.WriteToUDP(packet, channel.udpAddr); err != nil {
 					t.Error(err)
 					return
 				}
@@ -185,9 +202,10 @@ func TestListenUDPFullPayload(t *testing.T) {
 	payload := strings.Repeat("x", 2048)
 	topic := s.Topics["full"]
 	msg := message.NewMessage(message.SEND, topic.Id, sender.Id, payload)
+	msg.LogicalID = topic.LogicalID
 	packet := msg.Encode()
-	if len(packet) != 2059 {
-		t.Fatalf("SEND size = %d, want 2059", len(packet))
+	if want := 12 + len(topic.LogicalID) + len(payload); len(packet) != want {
+		t.Fatalf("SEND size = %d, want %d", len(packet), want)
 	}
 	if _, err := publisher.WriteToUDP(packet, s.UdpConfig[0].udpAddr); err != nil {
 		t.Fatal(err)

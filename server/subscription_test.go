@@ -81,3 +81,48 @@ func TestTopicSubscriptionErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestSubscriptionByIDRejectsStaleRoute(t *testing.T) {
+	s := &Server{Id: 1, TopicSeq: NewIDSequence(uint16(1))}
+	client := &Client{Name: "subscriber"}
+	if err := s.AddClient(client); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTopic("original", client); err != nil {
+		t.Fatal(err)
+	}
+	original := s.Topics["original"]
+	if err := s.RemoveTopic("original", client); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTopic("replacement", client); err != nil {
+		t.Fatal(err)
+	}
+	replacement := s.Topics["replacement"]
+	if replacement.Id != original.Id || replacement.LogicalID == original.LogicalID {
+		t.Fatal("expected the replacement to reuse only the local ID")
+	}
+
+	if err := s.subscriptionByID(original.Id, original.LogicalID, client, true); err == nil || len(replacement.Clients) != 0 {
+		t.Fatal("stale SUB changed the replacement topic")
+	}
+	for range 2 {
+		if err := s.subscriptionByID(replacement.Id, replacement.LogicalID, client, true); err != nil {
+			t.Fatalf("valid SUB: %v", err)
+		}
+	}
+	if err := s.subscriptionByID(original.Id, original.LogicalID, client, false); err == nil {
+		t.Fatal("stale UNSUB was accepted")
+	}
+	if len(replacement.Clients) != 1 || replacement.Clients[0] != client {
+		t.Fatal("stale UNSUB changed the replacement topic's subscription")
+	}
+	for range 2 {
+		if err := s.subscriptionByID(replacement.Id, replacement.LogicalID, client, false); err != nil {
+			t.Fatalf("valid UNSUB: %v", err)
+		}
+	}
+	if len(replacement.Clients) != 0 {
+		t.Fatal("valid UNSUB left a subscriber on the replacement topic")
+	}
+}
