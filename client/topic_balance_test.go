@@ -29,25 +29,27 @@ func TestCreateTopicSelectsBroker(t *testing.T) {
 			observed := make(map[uint16]<-chan *message.ControlMessage, len(addresses))
 			table := message.RouteTable{Version: "routes-v1"}
 			for _, id := range []uint16{3, 1, 2} {
-				address := addresses[id]
-				table.Brokers = append(table.Brokers, message.BrokerEndpoint{
-					ID: id, TCPAddr: address, Available: slices.Contains(test.available, id),
-				})
+				table.Brokers = append(table.Brokers, message.BrokerEndpoint{ID: id, TCPAddr: addresses[id], Available: slices.Contains(test.available, id)})
+			}
+			for i, id := range test.hostedBy {
+				table.Routes = append(table.Routes, message.TopicRoute{LogicalID: fmt.Sprintf("existing-topic-%d", i), Name: "existing", BrokerID: id, TopicID: uint16(i + 1), TCPAddr: addresses[id], HomeBrokerID: id})
+			}
+			c.acceptRoutes(table)
+			for _, id := range test.available {
 				if id == test.unreachable {
 					continue
 				}
-				reply := append([]byte{0, 0, 4}, "new-topic-key"...)
+				reply := createdReply(id, addresses[id], 4, "new-topic-key")
 				if id == test.wantBroker && test.wantRejection {
 					reply = append([]byte{1}, "topic already exists"...)
 				}
-				observed[id] = attachTestBroker(t, c, address, reply)
+				observed[id] = attachTestBroker(t, c, addresses[id], reply)
 			}
-			for i, id := range test.hostedBy {
-				table.Routes = append(table.Routes, message.TopicRoute{
-					LogicalID: fmt.Sprintf("existing-topic-%d", i), Name: fmt.Sprintf("existing-topic-%d", i), BrokerID: id, TopicID: uint16(i + 1), TCPAddr: addresses[id], HomeBrokerID: id,
-				})
+			if test.wantBroker == 0 {
+				_, err := c.topicCreationSession(t.Context())
+				checkOperationError(t, err, "no broker available to create topic")
+				return
 			}
-			c.acceptRoutes(table)
 
 			key, err := c.CreateTopic(t.Context(), "new-topic")
 			switch {

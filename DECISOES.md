@@ -38,9 +38,9 @@ Uma confirmação local não implica gravação nos outros dois brokers: a repli
 
 **Decisão de escopo:** o cliente precisa saber onde está no histórico, em vez de comparar apenas o hash de uma tabela. **Escolha da implementação:** RPC e clientes compartilham o tipo `MetadataCursor`, com `Origin`, `Generation` e `Revision`.
 
-A origem impede comparar sequências de brokers diferentes. A geração impede reutilizar a mesma revisão numérica depois que o histórico foi reconstruído. A revisão identifica uma posição aplicada integralmente; o offset da página só identifica bytes dentro de uma transferência. O hash continua verificando conteúdo, mas não permite pedir as alterações posteriores a uma posição.
+A origem impede comparar sequências de brokers diferentes. A geração impede reutilizar a mesma revisão numérica depois que o histórico foi reconstruído. A revisão identifica uma posição aplicada integralmente em um catálogo; o offset da página só identifica bytes dentro de uma transferência. O hash continua verificando conteúdo, mas não permite pedir as alterações posteriores a uma posição.
 
-Os dois transportes mantêm históricos distintos. O RPC registra fatos de uma origem; o journal dos clientes registra mudanças observadas na tabela de rotas combinada, incluindo endereços e disponibilidade. Compartilhar a semântica do cursor evita regras diferentes de retomada, sem tratar o journal de um broker como um histórico global do cluster. Protobuf permanece no controle dos clientes e Gob permanece no RPC.
+Os dois transportes mantêm históricos distintos. O RPC registra fatos de uma origem; o journal dos clientes registra mudanças observadas no catálogo local, incluindo suas hospedagens, exclusões conhecidas e endpoints de descoberta. Compartilhar a semântica do cursor evita regras diferentes de retomada, sem tratar o journal de um broker como um histórico global do cluster. Protobuf permanece no controle dos clientes e Gob permanece no RPC.
 
 O funcionamento de cada campo, exemplos de avanço e as regras de reconexão estão em [Funcionamento do cursor de metadata](PROTOCOLOS.md#funcionamento-do-cursor-de-metadata).
 
@@ -52,13 +52,33 @@ Durante a operação, o cliente recebe deltas posteriores ao cursor informado; o
 
 O journal de rotas retém, por padrão, até 4096 alterações observadas ou 4 MiB codificados, configuráveis em `Server.RouteSync` antes de iniciar os serviços. Limitar retenção evita crescimento ilimitado; o snapshot permite recuperar clientes atrasados sem exigir que todo o histórico seja preservado.
 
-### Uma origem ativa e aplicação completa dos lotes
+### Catálogos por broker e composição no cliente — 30/11/2026
 
-O cliente mantém uma origem ativa para metadata, preferindo continuar nela enquanto acessível. As outras sessões atendem controle, publicação e inscrições, mas notificações dessas sessões e de conexões substituídas não podem sobrescrever a tabela ativa. Motivo: duas visões locais podem ter revisões iguais e conteúdos diferentes. Uma troca de origem exige uma nova base para que os deltas sejam aplicados sobre a tabela correta.
+**Decisão do usuário:** cada cliente acompanha os três brokers locais pelas conexões TCP, recebendo `UPD_META` de cada origem. Esta decisão substitui o modelo anterior de uma única origem ativa que fornecia uma visão combinada.
 
-Consultas e notificações usam o mesmo `RouteBatch`. O cliente monta e valida todas as páginas antes de substituir a tabela e avançar o cursor. Isso impede expor metade de uma remoção ou transferência de tópico. Lotes já aplicados são ignorados; lacunas invalidam o cursor e provocam reconexão para obter uma base completa. `UPD_META` confirma o cursor aplicado e não recebe outra resposta. Cada payload TCP continua limitado a 256 bytes; o cliente limita a montagem de um lote a 64 MiB.
+**Motivo:** criar um tópico no broker 2 não deve depender de o broker 1 aprender a criação por RPC para que o cliente possa usá-lo. O cliente já possui uma conexão direta com o criador; essa conexão passa a fornecer o catálogo autoritativo de hospedagens daquela origem.
 
-O novo contrato de metadata substitui o pedido por hash e o ACK `[0]`. Cliente e servidor precisam ser atualizados juntos; esta entrega não negocia versões antigas desse protocolo.
+Cada broker publica somente suas hospedagens locais e os tombstones duráveis conhecidos. Endpoints dos outros membros servem para descoberta, sem anunciar hospedagens remotas como fatos locais. O cliente descobre os peers a partir de qualquer seed acessível, abre sessões com os demais e sincroniza todas as origens alcançáveis. Consultas independentes são executadas concorrentemente; a ausência de um membro não exige a presença dos três para conectar.
+
+O cliente mantém uma tabela e um cursor por origem. `MetadataCursors()` retorna as posições aplicadas por ID de broker. Uma nova geração substitui somente a base daquele broker; uma lacuna invalida somente seu cursor. Notificações de conexões substituídas são ignoradas. Uma tabela antiga continua armazenada, mas suas hospedagens deixam de ser candidatas quando a conexão falha ou a base ainda não foi validada na conexão atual.
+
+A tabela pública de rotas é derivada desses catálogos: tombstones conhecidos prevalecem; entram apenas hospedagens anunciadas por origens com catálogo sincronizado na conexão atual; o broker original vence se estiver entre elas; na ausência dele, rendezvous hashing escolhe entre os anúncios utilizáveis. A função de preferência é compartilhada com os brokers. Os candidatos do cliente são hospedagens efetivamente anunciadas; os candidatos do reconciliador são brokers disponíveis para assumir hospedagem. Essa distinção evita enviar para um destino que ainda não anunciou o tópico.
+
+O estado de disponibilidade do cliente vem de suas próprias conexões de controle. A visão RPC dos brokers pode ser diferente durante uma partição; não há consenso nem garantia de dono exclusivo. Para o mesmo conjunto de anúncios e disponibilidade, a escolha independe da ordem de chegada. Uma atualização local nunca substitui os dados de outra origem, e um anúncio atrasado não vence simplesmente por ter chegado depois.
+
+Remover uma rota em um catálogo significa liberar aquela hospedagem. Excluir o tópico produz `RouteTable.deleted`, que é separado de `RemovedRoutes`. O cliente conserva a memória dessas exclusões enquanto o objeto existir, inclusive após snapshots de outras origens, para evitar ressurreição por anúncio atrasado. A persistência dos tombstones continua responsabilidade dos brokers.
+
+Cada lote é montado e validado integralmente antes de substituir o catálogo da origem e recompor as rotas. Os limites de 256 bytes por payload e 64 MiB por montagem permanecem. Hashes verificam o catálogo individual, não a tabela composta. RPC e clientes continuam com journals distintos.
+
+### Criação confirmada por revisão aplicada
+
+A resposta de sucesso de `ADD` agora contém `TopicCreated` Protobuf: ID local, `LogicalID` e cursor do journal de catálogo que já contém a criação. O servidor persiste a criação antes de responder e amostra seu catálogo para obter essa revisão. O cliente consulta o criador pelo cursor que já possui e conclui `CreateTopic` somente quando aplicou a revisão exigida ou outra posterior da mesma geração e possui a rota correspondente. Consultas adicionais não reenviam `ADD`.
+
+**Motivo:** enviar um push e uma confirmação pelo TCP não garante, por si só, que o código chamador já possa usar a rota ao receber a resposta. A revisão fornece uma barreira explícita entre criação e prontidão local, mesmo que o push chegue antes ou depois da confirmação.
+
+Se a sincronização falhar ou expirar depois da criação confirmada, `CreateTopic` retorna o `LogicalID` junto de um erro indicando que o catálogo ainda não está pronto. A aplicação deve preservar esse ID e retomar a sincronização, sem tratar o resultado como autorização para criar novamente. O limite de espera usa `Client.Timeout` e respeita o contexto chamador. Os demais clientes aprendem a criação pelo fluxo direto do criador, ainda de forma assíncrona.
+
+O formato de `ADD` e o significado dos catálogos mudaram. Clientes e brokers precisam ser atualizados juntos. `MetadataCursor()` é mantido apenas para compatibilidade de código e retorna o cursor do menor ID conhecido; ele não representa uma revisão global. Novas integrações devem usar `MetadataCursors()`.
 
 ### Preservar tombstones e convergir após a carga local
 
@@ -138,7 +158,7 @@ O cliente mantém uma rotina de recuperação que consulta metadata periodicamen
 ## Distribuição de novos tópicos
 
 - A criação usa o balanceamento integrado da `feat/controlMessage`: o cliente considera os brokers disponíveis com endereço TCP, conta os tópicos hospedados por cada um na sua visão de rotas e prefere o menor total. O menor ID desempata. Motivo: distribuir novas criações inclusive para brokers vazios, evitando concentrá-las no bootstrap.
-- O cache de endpoints é atualizado tanto por snapshots quanto por deltas. Ele permite escolher brokers que ainda não hospedam nenhum tópico. O cursor e a origem ativa continuam determinando qual visão alimenta essa escolha.
+- O cache de endpoints é atualizado tanto por snapshots quanto por deltas. Ele permite escolher brokers que ainda não hospedam nenhum tópico. Os catálogos por origem e a disponibilidade direta das conexões alimentam a tabela composta usada nessa escolha.
 - Se uma conexão falhar antes do `ADD`, o cliente tenta o próximo candidato. Depois de enviar o comando, não repete a criação em outro broker: perder a resposta não prova que o primeiro deixou de criar o tópico, e repetir poderia produzir duas identidades lógicas.
 - O critério usa quantidade conhecida de tópicos, com propagação eventual. Não mede tráfego e não reserva capacidade entre clientes concorrentes; o custo aceito é um balanceamento aproximado das novas criações. O destino de failover e o retorno ao original continuam seguindo suas próprias regras.
 

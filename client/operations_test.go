@@ -1,9 +1,11 @@
 package client
 
 import (
+	"context"
 	"dash/message"
 	"net"
 	"testing"
+	"time"
 )
 
 const testBrokerAddr = "broker-a:9000"
@@ -24,76 +26,95 @@ func clientWithTestRoute() *Client {
 
 // attachTestBroker uses production framing and the cursor/batch protocol.
 // GET_META snapshots the fixture or returns an empty batch at the same cursor.
+func createdReply(id uint16, address string, topic uint16, key string) []byte {
+	return append([]byte{0}, (message.TopicCreated{TopicID: topic, LogicalID: key, Cursor: message.MetadataCursor{Origin: id, Generation: "test-" + address, Revision: 2}}).Encode()...)
+}
+
 func attachTestBroker(t *testing.T, c *Client, address string, reply []byte) <-chan *message.ControlMessage {
 	t.Helper()
+	table := message.RouteTable{Brokers: append([]message.BrokerEndpoint(nil), c.brokers...)}
+	origin := uint16(1)
+	for _, endpoint := range table.Brokers {
+		if endpoint.TCPAddr == address {
+			origin = endpoint.ID
+		}
+	}
+	for _, route := range c.routes {
+		if route.BrokerID == origin {
+			table.Routes = append(table.Routes, route)
+		}
+	}
+	table = message.NormalizeRoutes(table)
+	position := message.MetadataCursor{Origin: origin, Generation: "test-" + address, Revision: 1}
 	local, peer := net.Pipe()
 	session := newControlConnection(local, func(batch message.RouteBatch) error { return c.acceptRouteBatch(address, local, batch) }, nil)
 	session.address = address
 	c.sessions[address] = session
-
 	requests := make(chan *message.ControlMessage, 8)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer peer.Close()
 		for {
-			request, err := message.ReadControlMessage(peer)
+			req, err := message.ReadControlMessage(peer)
 			if err != nil {
 				return
 			}
-			payload := reply
-			if request.Operation == message.GET_META {
-				cursor, err := message.DecodeMetadataCursor(request.Payload)
+			if req.Operation == message.GET_META {
+				from, err := message.DecodeMetadataCursor(req.Payload)
 				if err != nil {
 					return
 				}
 				c.mu.RLock()
-				table := message.RouteTable{Brokers: append([]message.BrokerEndpoint(nil), c.brokers...)}
-				for _, route := range c.routes {
-					table.Routes = append(table.Routes, route)
-				}
+				catalog := c.catalogs[address]
 				c.mu.RUnlock()
-				table = message.NormalizeRoutes(table)
-				origin := uint16(1)
-				for _, broker := range table.Brokers {
-					if broker.TCPAddr == address {
-						origin = broker.ID
-					}
+				if catalog.cursor.SameHistory(position) && catalog.cursor.Revision > position.Revision {
+					table, position = catalog.table, catalog.cursor
 				}
-				position := message.MetadataCursor{Origin: origin, Generation: "test-" + address, Revision: 1}
-				batch := message.RouteBatch{Cursor: position, Snapshot: true, Table: table}
-				if cursor == position {
+				batch := message.RouteBatch{Snapshot: true, Cursor: position, Table: table}
+				if from == position {
 					batch.Snapshot = false
-					batch.After = cursor.Revision
+					batch.After = from.Revision
 					batch.Table = message.RouteTable{Version: table.Version}
 				}
 				data := batch.Encode()
 				for offset := 0; offset < len(data); {
 					end := min(len(data), offset+128)
 					page := message.RoutePage{Version: message.RouteBatchID(data), Offset: uint64(offset), Data: data[offset:end], Done: end == len(data)}
-					if err := message.WriteControlMessage(peer, message.NewControlMessage(message.GET_META, 0, page.Encode())); err != nil {
+					if message.WriteControlMessage(peer, message.NewControlMessage(message.GET_META, 0, page.Encode())) != nil {
 						return
 					}
 					offset = end
 				}
 				continue
-			} else {
-				select {
-				case requests <- request:
-				case <-session.done:
-					return
+			}
+			select {
+			case requests <- req:
+			case <-session.done:
+				return
+			}
+			if req.Operation == message.ADD && len(reply) > 1 && reply[0] == 0 {
+				if created, err := message.DecodeTopicCreated(reply[1:]); err == nil {
+					table.Routes = append(table.Routes, message.TopicRoute{LogicalID: created.LogicalID, Name: string(req.Payload), TopicID: created.TopicID, BrokerID: origin, HomeBrokerID: origin, TCPAddr: address})
+					// Replace a fixture's already-existing key rather than emitting duplicates.
+					unique := make(map[string]message.TopicRoute)
+					for _, r := range table.Routes {
+						unique[r.LogicalID] = r
+					}
+					table.Routes = nil
+					for _, r := range unique {
+						table.Routes = append(table.Routes, r)
+					}
+					table = message.NormalizeRoutes(table)
+					position = created.Cursor
 				}
 			}
-			response := message.NewControlMessage(request.Operation, request.Topic, payload)
-			if err := message.WriteControlMessage(peer, response); err != nil {
+			if message.WriteControlMessage(peer, message.NewControlMessage(req.Operation, req.Topic, reply)) != nil {
 				return
 			}
 		}
 	}()
-	t.Cleanup(func() {
-		session.close()
-		<-done
-	})
+	t.Cleanup(func() { session.close(); <-done })
 	return requests
 }
 
@@ -129,7 +150,7 @@ func TestCreateTopic(t *testing.T) {
 		wantKey string
 		wantErr string
 	}{
-		{name: "accepted", reply: append([]byte{0, 0, 7}, "orders-key"...), wantKey: "orders-key"},
+		{name: "accepted", reply: createdReply(1, testBrokerAddr, 7, "orders-key"), wantKey: "orders-key"},
 		{name: "rejected", reply: append([]byte{1}, "topic already exists"...), wantErr: "topic already exists"},
 		{name: "invalid reply", reply: []byte{0, 0, 7}, wantErr: "invalid ADD response"},
 	} {
@@ -264,10 +285,13 @@ func TestRecoverMovesSubscriptionUsingLogicalID(t *testing.T) {
 
 	moved := testTopicRoute
 	moved.TopicID++
-	c.acceptRoutes(message.NormalizeRoutes(message.RouteTable{
-		Routes:  []message.TopicRoute{moved},
-		Brokers: []message.BrokerEndpoint{{ID: 1, TCPAddr: testBrokerAddr, Available: true}},
-	}))
+	base := c.MetadataCursors()[1]
+	next := base
+	next.Revision++
+	table := message.NormalizeRoutes(message.RouteTable{Routes: []message.TopicRoute{moved}, Brokers: c.brokers})
+	if err := c.acceptRouteBatch(testBrokerAddr, nil, message.RouteBatch{Snapshot: true, Cursor: next, Table: table}); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Recover(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -307,4 +331,53 @@ func TestUnsubscribeRejectsAmbiguousTopicNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreatedIdentitySurvivesCatalogReadinessFailure(t *testing.T) {
+	c := clientWithTestRoute()
+	local, peer := net.Pipe()
+	defer peer.Close()
+	session := newControlConnection(local, func(b message.RouteBatch) error { return c.acceptRouteBatch(testBrokerAddr, local, b) }, nil)
+	session.address = testBrokerAddr
+	c.sessions[testBrokerAddr] = session
+	defer session.close()
+	table := message.NormalizeRoutes(message.RouteTable{Routes: []message.TopicRoute{testTopicRoute}, Brokers: c.brokers})
+	cursor := message.MetadataCursor{Origin: 1, Generation: "creator", Revision: 1}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer peer.Close()
+		for {
+			req, err := message.ReadControlMessage(peer)
+			if err != nil {
+				return
+			}
+			if req.Operation == message.ADD {
+				created := message.TopicCreated{TopicID: 8, LogicalID: "created-key", Cursor: message.MetadataCursor{Origin: 1, Generation: "creator", Revision: 2}}
+				if message.WriteControlMessage(peer, message.NewControlMessage(message.ADD, 0, append([]byte{0}, created.Encode()...))) != nil {
+					return
+				}
+				// The client received success, but the creator fails while the client
+				// requests the revision needed for readiness. Never replay ADD.
+				message.ReadControlMessage(peer)
+				return
+			}
+			data := (message.RouteBatch{Snapshot: true, Cursor: cursor, Table: table}).Encode()
+			for offset := 0; offset < len(data); {
+				end := min(len(data), offset+128)
+				page := message.RoutePage{Version: message.RouteBatchID(data), Offset: uint64(offset), Data: data[offset:end], Done: end == len(data)}
+				if message.WriteControlMessage(peer, message.NewControlMessage(message.GET_META, 0, page.Encode())) != nil {
+					return
+				}
+				offset = end
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	key, err := c.CreateTopic(ctx, "new")
+	if err == nil || key != "created-key" {
+		t.Fatalf("lost acknowledged identity: %q %v", key, err)
+	}
+	<-done
 }

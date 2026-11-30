@@ -3,6 +3,7 @@ package client
 import (
 	"dash/message"
 	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"testing"
@@ -11,7 +12,6 @@ import (
 
 func TestMetadataAssemblyOverlapAndGapRecovery(t *testing.T) {
 	c := New("client", []string{"broker"})
-	c.metadataSource = "broker"
 	local, remote := net.Pipe()
 	t.Cleanup(func() { remote.Close() })
 	applied := make(chan error, 1)
@@ -108,27 +108,22 @@ func TestMetadataAssemblyOverlapAndGapRecovery(t *testing.T) {
 	}
 }
 
-func TestInactiveMetadataSourceCannotOverwriteRoutes(t *testing.T) {
+func TestIndependentCatalogSources(t *testing.T) {
 	c := New("client", nil)
-	c.metadataSource = "active"
-	batch := message.RouteBatch{Snapshot: true, Cursor: message.MetadataCursor{Origin: 1, Generation: "a", Revision: 1}, Table: message.NormalizeRoutes(message.RouteTable{})}
-	if err := c.acceptRouteBatch("active", nil, batch); err != nil {
-		t.Fatal(err)
+	for _, id := range []uint16{2, 1} {
+		address := fmt.Sprintf("broker-%d", id)
+		table := message.NormalizeRoutes(message.RouteTable{Routes: []message.TopicRoute{{LogicalID: address, BrokerID: id, TopicID: 1, HomeBrokerID: id}}, Brokers: []message.BrokerEndpoint{{ID: id, TCPAddr: address}}})
+		if err := c.acceptRouteBatch(address, nil, message.RouteBatch{Snapshot: true, Cursor: message.MetadataCursor{Origin: id, Generation: address, Revision: 1}, Table: table}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	before := c.MetadataCursor()
-	batch.Cursor = message.MetadataCursor{Origin: 2, Generation: "b", Revision: 100}
-	batch.Table = message.NormalizeRoutes(message.RouteTable{Routes: []message.TopicRoute{{LogicalID: "stale", BrokerID: 2, TopicID: 4}}})
-	if err := c.acceptRouteBatch("inactive", nil, batch); !errors.Is(err, errInactiveMetadataSource) {
-		t.Fatal(err)
-	}
-	if c.MetadataCursor() != before || len(c.Routes()) != 0 {
-		t.Fatal("inactive source overwrote active history")
+	if len(c.Routes()) != 2 || len(c.MetadataCursors()) != 2 {
+		t.Fatal("catalogs overwrote each other")
 	}
 }
 
 func TestReplacedConnectionCannotRestoreAnOldGeneration(t *testing.T) {
 	c := New("client", nil)
-	c.metadataSource = "broker"
 	old, oldPeer := net.Pipe()
 	defer old.Close()
 	defer oldPeer.Close()
@@ -146,5 +141,87 @@ func TestReplacedConnectionCannotRestoreAnOldGeneration(t *testing.T) {
 	}
 	if c.MetadataCursor().Generation != "new" {
 		t.Fatal("late notification restored an old journal generation")
+	}
+}
+
+func TestCatalogCompositionIsIndependentOfArrivalOrder(t *testing.T) {
+	key := "shared"
+	home := message.TopicRoute{LogicalID: key, Name: "orders", BrokerID: 2, TopicID: 8, HomeBrokerID: 2, TCPAddr: "b2"}
+	backup := home
+	backup.BrokerID = 3
+	backup.TopicID = 12
+	backup.TCPAddr = "b3"
+	for _, order := range [][]message.TopicRoute{{home, backup}, {backup, home}} {
+		c := New("client", nil)
+		apply := func(address string, id uint16, revision uint64, routes []message.TopicRoute, deleted []string) {
+			t.Helper()
+			table := message.NormalizeRoutes(message.RouteTable{Routes: routes, Deleted: deleted, Brokers: []message.BrokerEndpoint{{ID: id, TCPAddr: address}}})
+			if err := c.acceptRouteBatch(address, nil, message.RouteBatch{Snapshot: true, Cursor: message.MetadataCursor{Origin: id, Generation: address, Revision: revision}, Table: table}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, route := range order {
+			apply(route.TCPAddr, route.BrokerID, 1, []message.TopicRoute{route}, nil)
+		}
+		if r, err := c.Resolve(key); err != nil || r != home {
+			t.Fatal("arrival order overrode home preference", r, err)
+		}
+		// Releasing a backup is not deleting the logical topic.
+		apply("b3", 3, 2, nil, nil)
+		if r, err := c.Resolve(key); err != nil || r != home {
+			t.Fatal("hosting removal deleted home", r, err)
+		}
+		apply("b3", 3, 3, nil, []string{key})
+		if _, err := c.Resolve(key); err == nil {
+			t.Fatal("tombstone did not suppress old hosting")
+		}
+		// A later snapshot from another origin cannot resurrect a known deletion.
+		apply("b2", 2, 2, []message.TopicRoute{home}, nil)
+		if _, err := c.Resolve(key); err == nil {
+			t.Fatal("late snapshot resurrected topic")
+		}
+	}
+}
+
+func TestCatalogFailureAndGapAreIsolatedToOrigin(t *testing.T) {
+	c := New("client", nil)
+	var homePeer net.Conn
+	for _, id := range []uint16{2, 3} {
+		address := fmt.Sprintf("b%d", id)
+		local, peer := net.Pipe()
+		defer peer.Close()
+		session := newControlConnection(local, nil, c.notify)
+		defer session.close()
+		c.sessions[address] = session
+		route := message.TopicRoute{LogicalID: "key", BrokerID: id, TopicID: id, HomeBrokerID: 2}
+		table := message.NormalizeRoutes(message.RouteTable{Routes: []message.TopicRoute{route}})
+		if err := c.acceptRouteBatch(address, local, message.RouteBatch{Snapshot: true, Cursor: message.MetadataCursor{Origin: id, Generation: address, Revision: 1}, Table: table}); err != nil {
+			t.Fatal(err)
+		}
+		if id == 2 {
+			homePeer = peer
+		}
+	}
+	homePeer.Close()
+	deadline := time.After(time.Second)
+	for {
+		r, err := c.Resolve("key")
+		if err == nil && r.BrokerID == 3 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("closed origin remained selected")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	before := c.MetadataCursors()[3]
+	bad := message.RouteBatch{Cursor: message.MetadataCursor{Origin: 2, Generation: "b2", Revision: 9}, After: 8, Table: message.RouteTable{Version: "invalid"}}
+	if err := c.acceptRouteBatch("b2", nil, bad); err == nil {
+		t.Fatal("gap accepted")
+	}
+	if c.MetadataCursors()[3] != before {
+		t.Fatal("gap reset another origin")
 	}
 }

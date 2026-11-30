@@ -96,3 +96,76 @@ func TestClientDistributesNewTopicsAcrossBrokers(t *testing.T) {
 		}
 	}
 }
+
+func TestCreationAndCatalogPushDoNotWaitForRPCPropagation(t *testing.T) {
+	var nodes [3]*Server
+	var listeners [3]net.Listener
+	for i := range nodes {
+		nodes[i] = rpcTestServer(t, uint16(i+1))
+		listeners[i] = rpcTestListener(t, "127.0.0.1:0")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var stops []func()
+	for i, node := range nodes {
+		for _, serve := range []func(context.Context) error{node.ListenTCP, node.ListenUDP} {
+			done := make(chan error, 1)
+			go func(serve func(context.Context) error) { done <- serve(ctx) }(serve)
+			t.Cleanup(func() { cancel(); node.Close(); <-done })
+		}
+		var peers []PeerConfig
+		for j, l := range listeners {
+			if i != j {
+				peers = append(peers, PeerConfig{ID: uint16(j + 1), RPCAddr: l.Addr().String()})
+			}
+		}
+		stops = append(stops, startRPC(t, node, listeners[i], peers, 20*time.Millisecond))
+	}
+	awaitRPC(t, func() bool { return remoteStatus(nodes[0], 2).Synced && remoteStatus(nodes[0], 3).Synced })
+	publisher := dashclient.New("direct", []string{nodes[0].TcpAddr.String()})
+	observer := dashclient.New("observer", []string{nodes[0].TcpAddr.String()})
+	for _, c := range []*dashclient.Client{publisher, observer} {
+		c.Timeout = 200 * time.Millisecond
+		c.RetryInterval = 25 * time.Millisecond
+		if err := c.Connect(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+	}
+	if len(publisher.MetadataCursors()) != 3 || len(observer.MetadataCursors()) != 3 {
+		t.Fatal("client did not discover and synchronize all three origins")
+	}
+	for _, stop := range stops {
+		stop()
+	}
+	for i, name := range []string{"orders", "payments", "shipments"} {
+		key, err := publisher.CreateTopic(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		route, err := publisher.Resolve(key)
+		if err != nil || route.BrokerID != uint16(i+1) {
+			t.Fatalf("creation was not immediately usable: %+v %v", route, err)
+		}
+		if err := publisher.Subscribe(ctx, key); err != nil {
+			t.Fatal("immediate subscription failed", err)
+		}
+		if err := publisher.Publish(ctx, key, name); err != nil {
+			t.Fatal(err)
+		}
+		receiveCtx, stop := context.WithTimeout(ctx, time.Second)
+		msg, err := publisher.Receive(receiveCtx)
+		stop()
+		if err != nil || msg.LogicalID != key || msg.Payload != name {
+			t.Fatalf("immediate delivery: %+v %v", msg, err)
+		}
+		awaitRPC(t, func() bool { _, err := observer.Resolve(key); return err == nil })
+		if i > 0 {
+			for _, r := range nodes[0].RoutingTable().Routes {
+				if r.LogicalID == key {
+					t.Fatal("test unexpectedly relied on RPC propagation")
+				}
+			}
+		}
+	}
+}

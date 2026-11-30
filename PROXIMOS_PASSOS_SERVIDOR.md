@@ -1,6 +1,6 @@
 # Recuperação persistente e deltas de metadata
 
-Branch: `feat/servidor-basico`. Escopo e implementação atualizados em 23/11/2026.
+Base: `main`, após o PR #6. Modelo de catálogos por broker atualizado em 30/11/2026.
 
 ## Foco definido
 
@@ -52,7 +52,7 @@ O construtor retorna após recuperar o estado local. A sincronização dos peers
 
 ## Como o cliente sabe sua posição
 
-`client.MetadataCursor()` informa a última posição aplicada da origem ativa. Por exemplo, `(2, geração A, 40)` indica a revisão 40 do journal de rotas daquele broker. A revisão de outro broker ou geração não pode ser comparada diretamente.
+`client.MetadataCursors()` informa as posições aplicadas de cada broker. O cliente acompanha os três catálogos locais e deriva suas rotas por preferência determinística. Por exemplo, `(2, geração A, 40)` indica a revisão 40 do journal de rotas daquele broker. A revisão de outro broker ou geração não pode ser comparada diretamente.
 
 | Situação | Comportamento |
 | --- | --- |
@@ -60,11 +60,11 @@ O construtor retorna após recuperar o estado local. A sincronização dos peers
 | Histórico compatível e retido | Receber as alterações posteriores ao cursor até a revisão atual |
 | Sem mudanças | Receber lote sem alterações e manter o cursor |
 | Histórico expirado, geração diferente ou revisão futura | Recuperar por snapshot |
-| Troca de origem | Pedir nova base ao broker escolhido |
+| Retorno de um broker | Retomar seu próprio cursor ou recuperar somente seu catálogo por snapshot |
 | Lote incompleto | Preservar a tabela anterior e retomar após reconexão |
 | Lacuna no histórico recebido | Invalidar o cursor e obter snapshot na reconexão |
 
-O servidor inclui alterações e remoções de rotas e de endpoints de brokers. O cliente só substitui sua tabela e avança o cursor depois de receber e validar o lote inteiro. As sessões dos demais destinos continuam atendendo inscrições e publicação; suas notificações não sobrescrevem a origem ativa de metadata.
+O servidor inclui alterações e remoções de rotas e de endpoints de brokers. O cliente só substitui sua tabela e avança o cursor depois de receber e validar o lote inteiro. Cada conexão fornece seu próprio catálogo. Uma atualização altera somente aquela base, seguida de recomposição das rotas. Tombstones excluem a identidade lógica; uma remoção de hospedagem afeta somente a origem.
 
 O journal mantém, por padrão, 4096 alterações observadas ou 4 MiB. É possível configurar `broker.RouteSync` antes de iniciar os serviços. Os journals não são persistidos: um reinício gera uma nova sequência, recuperada pelo cliente com snapshot antes de voltar aos deltas.
 
@@ -100,3 +100,13 @@ As publicações UDP continuam sem persistência, confirmação ou retransmissã
 - [x] Implementar histórico de rotas e deltas no servidor.
 - [x] Atualizar schema, codec e cliente.
 - [x] Implementar validação da recuperação com três brokers locais.
+
+## Evolução de 30/11/2026
+
+- [x] Catálogos e cursores independentes por broker, com descoberta e sincronização dos três membros locais.
+- [x] Composição determinística no cliente, sem preferência pela última notificação recebida.
+- [x] Tombstones explícitos separados das remoções de hospedagem.
+- [x] `ADD` informa a revisão que contém a criação; `CreateTopic` aguarda sua aplicação no cliente.
+- [x] Teste de criação, inscrição, publicação e aprendizado por outro cliente com o RPC entre brokers interrompido.
+
+Esta evolução substitui a origem única de metadata. Os motivos e o contrato de erro após criação estão em `DECISOES.md`.

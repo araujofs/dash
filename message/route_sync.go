@@ -158,6 +158,9 @@ func DecodeRouteBatch(data []byte) (RouteBatch, error) {
 func NormalizeRoutes(t RouteTable) RouteTable {
 	t.Routes = slices.Clone(t.Routes)
 	t.Brokers = slices.Clone(t.Brokers)
+	t.Deleted = slices.Clone(t.Deleted)
+	slices.Sort(t.Deleted)
+	t.Deleted = slices.Compact(t.Deleted)
 	slices.SortFunc(t.Routes, func(a, b TopicRoute) int { return strings.Compare(a.LogicalID, b.LogicalID) })
 	slices.SortFunc(t.Brokers, func(a, b BrokerEndpoint) int { return int(a.ID) - int(b.ID) })
 	t.Version = ""
@@ -214,6 +217,7 @@ func ApplyRouteBatch(table RouteTable, cursor MetadataCursor, b RouteBatch) (Rou
 		brokers[endpoint.ID] = endpoint
 	}
 	var next RouteTable
+	next.Deleted = append(slices.Clone(table.Deleted), b.Table.Deleted...)
 	for _, r := range routes {
 		next.Routes = append(next.Routes, r)
 	}

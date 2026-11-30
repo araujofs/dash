@@ -239,9 +239,10 @@ func (s *Server) handleTCP(ctx context.Context, conn *net.TCPConn) {
 				if operationErr == nil {
 					s.mu.RLock()
 					topic := s.Topics[string(req.Payload)]
-					result = binary.BigEndian.AppendUint16([]byte{0}, topic.Id)
-					result = append(result, topic.LogicalID...)
+					created := message.TopicCreated{TopicID: topic.Id, LogicalID: topic.LogicalID}
 					s.mu.RUnlock()
+					created.Cursor = s.RouteChanges(message.MetadataCursor{}).Cursor
+					result = append([]byte{0}, created.Encode()...)
 				}
 			case message.DEL:
 				if len(req.Payload) == 0 || !utf8.Valid(req.Payload) {

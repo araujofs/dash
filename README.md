@@ -39,7 +39,7 @@ O roteamento é responsabilidade do cliente: ele consulta os metadados e publica
 ## Cliente com recuperação automática
 
 ```go
-c := client.New("alice", []string{"127.0.0.1:8001", "127.0.0.1:8002"})
+c := client.New("alice", []string{"127.0.0.1:8001", "127.0.0.1:8002", "127.0.0.1:8003"})
 if err := c.Connect(ctx); err != nil {
     return err
 }
@@ -60,11 +60,13 @@ msg, err := c.Receive(ctx)
 
 Use um contexto que permaneça válido enquanto o cliente estiver em execução. `RetryInterval` (padrão 250 ms) e `Timeout` (2 s) podem ser configurados antes de `Connect`. Para um único endereço de bootstrap, também é possível usar `client.NewClient(name, client.Broker{TCPAddr: addr})` e chamar `Connect(ctx)`.
 
-- O cliente aprende os endereços dos brokers pela tabela de rotas e mantém uma sessão/ID de cliente por destino.
+- O cliente aprende os endereços por descoberta a partir dos seeds e mantém uma sessão/ID por broker alcançável, acompanhando os três catálogos locais por cursores independentes.
+- Fornecer os três endereços como seeds permite conectar diretamente mesmo antes da descoberta por RPC. Com apenas um seed, os endereços TCP dos demais precisam estar conhecidos na metadata daquele broker.
+- `CreateTopic` aguarda a revisão do catálogo do criador que contém a rota antes de retornar sucesso. Se a criação for confirmada mas essa espera falhar, retorna o ID criado junto do erro; preserve o ID e retome a sincronização, sem repetir `ADD`.
 - `CreateTopic` escolhe o broker disponível com menos tópicos na visão conhecida, com desempate pelo menor ID. Se não conseguir conectar, tenta o próximo candidato; depois de enviar `ADD`, não repete o comando em outro broker. O balanceamento é aproximado porque a metadata se propaga de forma eventual.
 - O ID lógico permanece igual após transferência; ID local e endereços podem mudar. `Resolve(logicalID)` retorna a rota atual e `Routes()` retorna cópias das rotas conhecidas. Nomes ambíguos exigem uso do ID lógico.
 - `Subscribe` mantém a intenção de inscrição durante falhas. O monitor chama `Recover` automaticamente; `SubscriptionReady(logicalID)` indica se a inscrição da rota atual já foi restabelecida.
-- `GET_META` e `UPD_META` entregam snapshots ou deltas Protobuf paginados em até 256 bytes de payload. O cliente retoma pelo cursor `(Origin, Generation, Revision)`; `c.MetadataCursor()` retorna a última posição aplicada integralmente. Origem/geração diferente ou histórico expirado exigem snapshot. Configure a retenção antes da execução por `broker.RouteSync = server.RouteSyncConfig{HistoryEvents: 4096, HistoryBytes: 4 * 1024 * 1024}`.
+- `GET_META` e `UPD_META` entregam snapshots ou deltas Protobuf paginados em até 256 bytes de payload. O cliente retoma pelo cursor `(Origin, Generation, Revision)`; `c.MetadataCursors()` retorna as posições aplicadas por broker. Cada origem fornece apenas seu catálogo local; o cliente mantém as três bases e compõe as rotas por identidade lógica, disponibilidade e preferência determinística. Origem/geração diferente ou histórico expirado exigem snapshot. Configure a retenção antes da execução por `broker.RouteSync = server.RouteSyncConfig{HistoryEvents: 4096, HistoryBytes: 4 * 1024 * 1024}`.
 - Na ausência do original, vence a maior pontuação SHA-256 de `LogicalID/ID-do-broker` entre os disponíveis. Quando o original volta, ele é novamente preferido; a liberação no substituto espera observar a hospedagem no destino preferido.
 - O diretório conhecido e os tombstones (exclusões lógicas) são mantidos nos sobreviventes. Isso evita perder a identidade do tópico ou ressuscitar uma exclusão ao recuperar uma cópia antiga.
 - Conexões TCP são recriadas; sockets não são migrados. O cliente refaz reconhecimento, registro UDP e inscrições e publica diretamente no destino atual.
@@ -74,7 +76,7 @@ Com `NewPersistentServer`, reiniciar os três brokers com os diretórios preserv
 
 O checkpoint `catalog.json` é instalado com arquivo temporário, sincronização e rename. Criações/exclusões são confirmadas após gravação local; a replicação para os demais continua eventual. Uma falha de gravação exige reabrir o servidor para recuperar o último checkpoint. Os journals reiniciam com novas gerações; os clientes recebem um snapshot de recuperação e voltam aos deltas. Os diretórios devem ser preservados para recuperar o cluster; removê-los inicia uma base vazia e não é parte do procedimento de reinício.
 
-O contrato de metadata mudou: pedidos por hash e ACK `[0]` foram substituídos por cursores Protobuf. Atualize cliente e servidor juntos. As razões das escolhas e os limites estão em [DECISOES.md](DECISOES.md).
+O contrato de metadata usa catálogos por origem, tombstones explícitos e cursores Protobuf. A resposta de sucesso de `ADD` é `[0][TopicCreated Protobuf]`, incluindo o cursor exigido para a prontidão da rota. Atualize cliente e servidor juntos. As razões das escolhas e os limites estão em [DECISOES.md](DECISOES.md).
 
 ## Alterações desde o commit `999578f`
 

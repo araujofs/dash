@@ -30,29 +30,29 @@ var errAmbiguousTopicName = errors.New("ambiguous topic name, use LogicalID")
 // Client tracks logical topics and reconnects directly to their current owner.
 // UDP sends are best effort; reconnection never replays publications.
 type Client struct {
-	Name           string
-	Bootstrap      Broker
-	UDPConn        *net.UDPConn
-	RetryInterval  time.Duration
-	Timeout        time.Duration
-	mu             sync.RWMutex
-	lifecycleMu    sync.Mutex
-	closing        bool
-	connectMu      sync.Mutex
-	reconcileMu    sync.Mutex
-	sessions       map[string]*controlConnection
-	seeds          map[string]bool
-	routes         map[string]message.TopicRoute
-	version        string
-	brokers        []message.BrokerEndpoint
-	cursor         message.MetadataCursor
-	metadataSource string
-	desired        map[string]string
-	bindings       map[string]subscriptionBinding
-	receiveGate    chan struct{}
-	wake           chan struct{}
-	cancel         context.CancelFunc
-	done           chan struct{}
+	Name          string
+	Bootstrap     Broker
+	UDPConn       *net.UDPConn
+	RetryInterval time.Duration
+	Timeout       time.Duration
+	mu            sync.RWMutex
+	lifecycleMu   sync.Mutex
+	closing       bool
+	connectMu     sync.Mutex
+	reconcileMu   sync.Mutex
+	sessions      map[string]*controlConnection
+	seeds         map[string]bool
+	routes        map[string]message.TopicRoute
+	version       string
+	brokers       []message.BrokerEndpoint
+	catalogs      map[string]brokerCatalog
+	deleted       map[string]bool
+	desired       map[string]string
+	bindings      map[string]subscriptionBinding
+	receiveGate   chan struct{}
+	wake          chan struct{}
+	cancel        context.CancelFunc
+	done          chan struct{}
 }
 
 func NewClient(name string, bootstrap Broker) *Client {
@@ -61,7 +61,7 @@ func NewClient(name string, bootstrap Broker) *Client {
 	return c
 }
 func New(name string, seeds []string) *Client {
-	c := &Client{Name: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]string), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
+	c := &Client{Name: name, RetryInterval: 250 * time.Millisecond, Timeout: 2 * time.Second, sessions: make(map[string]*controlConnection), seeds: make(map[string]bool), routes: make(map[string]message.TopicRoute), desired: make(map[string]string), catalogs: make(map[string]brokerCatalog), deleted: make(map[string]bool), bindings: make(map[string]subscriptionBinding), wake: make(chan struct{}, 1)}
 	for _, addr := range seeds {
 		if addr != "" {
 			c.seeds[addr] = true
@@ -73,6 +73,9 @@ func New(name string, seeds []string) *Client {
 	return c
 }
 func (c *Client) notify() {
+	c.mu.Lock()
+	c.rebuildRoutesLocked()
+	c.mu.Unlock()
 	select {
 	case c.wake <- struct{}{}:
 	default:
@@ -113,44 +116,6 @@ func (c *Client) acceptRoutes(table message.RouteTable) {
 		}
 	}
 	c.mu.Unlock()
-}
-
-// MetadataCursor reports the last fully applied position of the active source.
-func (c *Client) MetadataCursor() message.MetadataCursor {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.cursor
-}
-
-func (c *Client) acceptRouteBatch(source string, sourceConn net.Conn, batch message.RouteBatch) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if source != c.metadataSource || sourceConn != nil && (c.sessions[source] == nil || c.sessions[source].conn != sourceConn) {
-		return errInactiveMetadataSource
-	}
-	current := message.RouteTable{Version: c.version, Brokers: c.brokers}
-	for _, r := range c.routes {
-		current.Routes = append(current.Routes, r)
-	}
-	table, cursor, err := message.ApplyRouteBatch(current, c.cursor, batch)
-	if err != nil {
-		c.cursor = message.MetadataCursor{}
-		return err
-	}
-	c.version, c.cursor, c.brokers = table.Version, cursor, slices.Clone(table.Brokers)
-	c.routes = make(map[string]message.TopicRoute, len(table.Routes))
-	for _, r := range table.Routes {
-		c.routes[r.LogicalID] = r
-		if r.TCPAddr != "" {
-			c.seeds[r.TCPAddr] = true
-		}
-	}
-	for _, b := range table.Brokers {
-		if b.TCPAddr != "" {
-			c.seeds[b.TCPAddr] = true
-		}
-	}
-	return nil
 }
 
 func (c *Client) Connect(ctx context.Context) error {
@@ -240,6 +205,13 @@ func (c *Client) Close() error {
 	return nil
 }
 func (c *Client) connection(ctx context.Context, address string) (*controlConnection, error) {
+	c.mu.RLock()
+	ready := c.sessions[address]
+	closingNow := c.closing
+	c.mu.RUnlock()
+	if !closingNow && ready != nil && !ready.closed() {
+		return ready, nil
+	}
 	c.connectMu.Lock()
 	defer c.connectMu.Unlock()
 	c.mu.RLock()
@@ -318,41 +290,62 @@ func (c *Client) request(ctx context.Context, s *controlConnection, op message.O
 	defer cancel()
 	return s.request(callCtx, message.NewControlMessage(op, topic, payload))
 }
+func (c *Client) syncCatalog(ctx context.Context, session *controlConnection) error {
+	c.mu.RLock()
+	cursor := c.catalogs[session.address].cursor
+	c.mu.RUnlock()
+	_, err := c.request(ctx, session, message.GET_META, 0, cursor.Encode())
+	return err
+}
+
 func (c *Client) refresh(ctx context.Context) error {
-	c.mu.RLock()
-	addresses := make([]string, 0, len(c.seeds))
-	for addr := range c.seeds {
-		addresses = append(addresses, addr)
-	}
-	c.mu.RUnlock()
-	c.orderAddresses(addresses)
-	c.mu.RLock()
-	source := c.metadataSource
-	c.mu.RUnlock()
-	if i := slices.Index(addresses, source); i > 0 {
-		addresses[0], addresses[i] = addresses[i], addresses[0]
-	}
+	visited := make(map[string]bool)
+	success := false
 	var last error = fmt.Errorf("no brokers configured")
-	for _, addr := range addresses {
+	for {
+		c.mu.RLock()
+		var addresses []string
+		for address := range c.seeds {
+			if !visited[address] {
+				addresses = append(addresses, address)
+			}
+		}
+		c.mu.RUnlock()
+		if len(addresses) == 0 {
+			break
+		}
+		c.orderAddresses(addresses)
+		// Each origin owns a separate request stream and cursor. One failed
+		// origin must not prevent applying catalogs from reachable origins.
+		var wg sync.WaitGroup
+		var resultMu sync.Mutex
+		for _, address := range addresses {
+			visited[address] = true
+			wg.Add(1)
+			go func(address string) {
+				defer wg.Done()
+				session, err := c.connection(ctx, address)
+				if err == nil {
+					err = c.syncCatalog(ctx, session)
+				}
+				resultMu.Lock()
+				defer resultMu.Unlock()
+				if err == nil {
+					success = true
+				} else {
+					last = err
+				}
+			}(address)
+		}
+		wg.Wait()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s, err := c.connection(ctx, addr)
-		if err != nil {
-			last = err
-			continue
-		}
-		c.mu.Lock()
-		if c.metadataSource != addr {
-			c.metadataSource = addr
-			c.cursor = message.MetadataCursor{}
-		}
-		cursor := c.cursor
-		c.mu.Unlock()
-		if _, err = c.request(ctx, s, message.GET_META, 0, cursor.Encode()); err != nil {
-			last = err
-			continue
-		}
+	}
+	c.mu.Lock()
+	c.rebuildRoutesLocked()
+	c.mu.Unlock()
+	if success {
 		return nil
 	}
 	return last
@@ -662,12 +655,33 @@ func (c *Client) CreateTopic(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(reply.Payload) < 4 {
+	created, err := message.DecodeTopicCreated(reply.Payload[1:])
+	if err != nil {
 		return "", fmt.Errorf("invalid ADD response")
 	}
-	key := string(reply.Payload[3:])
-	_ = c.Recover(ctx)
-	return key, nil
+	timeout := c.Timeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		if err := c.syncCatalog(readyCtx, s); err != nil {
+			return created.LogicalID, fmt.Errorf("topic %s created but catalog not ready: %w", created.LogicalID, err)
+		}
+		c.mu.RLock()
+		position := c.catalogs[s.address].cursor
+		route, ok := c.routes[created.LogicalID]
+		c.mu.RUnlock()
+		if position.SameHistory(created.Cursor) && position.Revision >= created.Cursor.Revision && ok && route.BrokerID == created.Cursor.Origin {
+			return created.LogicalID, nil
+		}
+		select {
+		case <-readyCtx.Done():
+			return created.LogicalID, fmt.Errorf("topic %s created but catalog not ready: %w", created.LogicalID, readyCtx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 func (c *Client) DeleteTopic(ctx context.Context, topic string) error {
 	r, err := c.Resolve(topic)
