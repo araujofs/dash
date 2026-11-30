@@ -93,7 +93,9 @@ Esperado após convergência: os mesmos LogicalIDs reaparecem e os clientes rest
 
 ## 7. Exclusão sem ressurreição
 
-No cliente proprietário, use `del TOPICO`. Confira a ausência da rota nos dois clientes. Reinicie um broker com seu diretório antigo e aguarde reconciliação. Esperado: o tópico excluído não reaparece. Use `del` em Bob para um tópico de Alice e confira o erro de autorização; use Alice para a exclusão efetiva.
+Antes de excluir, use `del TOPICO` em Bob para um tópico de Alice e confira o erro de autorização. Depois, no cliente proprietário, use `del TOPICO`. Confira a ausência da rota nos dois clientes. Reinicie um broker com seu diretório preservado e aguarde reconciliação. Esperado: o tópico excluído não reaparece após convergência.
+
+A ausência na rota não exige remover toda referência do checkpoint: `known` pode continuar contendo a identidade e `removed` conserva o tombstone. Essa retenção é esperada e não é vazamento funcional nem falha da exclusão. O projeto não executa coleta automática desses registros.
 
 ## 8. GET_META e UPD_META intercalados
 
@@ -109,6 +111,32 @@ O roteiro manual exercita concorrência, mas não força uma ordem específica d
 ```
 
 Esperado: saída diferente de zero e explicação. Execute uma carga válida e repita com o mesmo `--out`: a segunda tentativa deve falhar sem sobrescrever os dados anteriores. Tentar iniciar outro broker usando o mesmo diretório ativo deve falhar; não encerre o processo original para contornar essa verificação.
+
+## 10. Retenção de exclusões no catálogo
+
+No console de Alice, crie e exclua tópicos de teste:
+
+```text
+create temporario-a
+del temporario-a
+create temporario-b
+del temporario-b
+```
+
+Após convergência, inspecione contagens e tamanho dos checkpoints sem alterá-los:
+
+```bash
+python3 - <<'PYTHON'
+import json
+from pathlib import Path
+for path in sorted(Path('results/manual-01/state').glob('broker-*/catalog.json')):
+    state = json.loads(path.read_text())
+    print(path.parent.name, 'known=', len(state['known']),
+          'removed=', len(state['removed']), 'bytes=', path.stat().st_size)
+PYTHON
+```
+
+Esperado: as rotas dos tópicos excluídos desaparecem, mas suas exclusões permanecem no catálogo e são recuperadas depois do reinício. As contagens podem aumentar mesmo sem aumento no total de tópicos ativos. Os journals têm retenção limitada; isso não impõe limite a `known`/`removed`. O custo é aceito no [escopo atual](../DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido). Não apague registros para fazer o teste passar.
 
 ## Cenários automáticos de desempenho
 

@@ -39,6 +39,8 @@ As portas UDP são alocadas pelo servidor e anunciadas nos metadados. Não são 
 
 `Ctrl+C` e `SIGTERM` encerram os serviços; `SIGKILL` simula interrupção abrupta. Reinicie com o mesmo ID **e diretório** para recuperar o catálogo. Um diretório novo representa estado inicial diferente. Não compartilhe um diretório entre brokers. O evento JSON `starting` anuncia a configuração e não constitui confirmação de prontidão de todos os serviços. Erros fatais vão para stderr e resultam em saída 1.
 
+A persistência inclui tombstones e o diretório de tópicos conhecidos, retidos sem coleta automática como [decisão do escopo](../DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido). Não há flag de TTL ou compactação. Não edite esses registros para liberar espaço; um diretório novo serve para um experimento independente, enquanto recuperação usa os diretórios preservados. O volume do catálogo depende do histórico de criação/exclusão de tópicos, e não do número de publicações.
+
 Para experimentos mais rápidos, aplique os mesmos tempos aos três processos:
 
 ```bash

@@ -50,7 +50,7 @@ O runner recusa diretório de saída existente e verifica as portas 8001–8003 
 
 `rate` é o alvo agregado de mensagens por segundo, não a taxa por publisher. Publishers e tópicos recebem mensagens em round robin; todos os subscribers se inscrevem em todos os tópicos. Com 500 mensagens/s e dois subscribers, o alvo de fanout é 1000 entregas/s. O corpo tem `payload_bytes` bytes no total; 32 são reservados à identificação da execução, publisher, sequência e timestamp.
 
-O runner aceita os parâmetros de carga listados em [COMANDOS.md](COMANDOS.md#carga), usando `_` no lugar de `-` nos nomes JSON. Os padrões são os mesmos do comando `load`, exceto `rate=100` também no runner; os exemplos JSON escolhem explicitamente 500. A configuração dos brokers usa `sync_interval=500ms`, `failover_after=1500ms` e `broker_timeout=500ms`; o executável `broker`, usado diretamente, conserva padrões mais lentos. `timeout=2s` e `setup_timeout=30s` configuram o cliente da carga.
+O runner aceita os parâmetros de carga listados em [COMANDOS.md](COMANDOS.md#carga), usando `_` no lugar de `-` nos nomes JSON. Os padrões da carga são os mesmos do comando `load`, incluindo `rate=100`; os exemplos JSON escolhem explicitamente 500. A configuração dos brokers usa `sync_interval=500ms`, `failover_after=1500ms` e `broker_timeout=500ms`; o executável `broker`, usado diretamente, conserva padrões mais lentos. `timeout=2s` e `setup_timeout=30s` configuram o cliente da carga.
 
 Os eventos usam segundos desde o início da **medição**, excluindo preparação e aquecimento. `kill` envia SIGKILL; `stop` envia SIGTERM; `start` abre um novo processo com o mesmo ID/diretório. Eventos precisam estar dentro da janela medida. O runner espera até 5 s pelo encerramento e força a saída se necessário; operações demoradas podem atrasar eventos seguintes e amostras. `events.csv` registra o instante solicitado e o real do disparo. Ele não mede o instante em que a recuperação terminou. A prontidão inicial é sinalizada atomicamente por `load/ready.json`.
 
@@ -87,7 +87,7 @@ results/EXECUCAO/
 
 No uso direto de `load`, o diretório indicado por `--out` contém somente os arquivos de `load/`. O script de figuras aceita tanto esse diretório quanto a raiz de um cenário. Sem o runner não há CPU/RSS ou eventos automáticos. Preserve os logs de erros: códigos de erro nas publicações ajudam a diferenciar ausência de rota de falha no envio.
 
-`config.json` contém durações em nanossegundos e informações de build fornecidas pelo Go, incluindo revisão/estado modificado quando disponíveis. Guarde o commit e o diff usados se avaliar código ainda não commitado. `environment.json` foi incorporado ao runner para contextualizar recursos; informações de frequência, outros processos, limites de container e modo de energia também devem ser anotadas pelo pesquisador quando relevantes.
+`config.json` contém durações em nanossegundos e informações de build fornecidas pelo Go, incluindo revisão/estado modificado quando disponíveis. Guarde o commit e o diff usados se avaliar código ainda não commitado. `environment.json` registra o ambiente do runner para contextualizar recursos; informações de frequência, outros processos, limites de container e modo de energia também devem ser anotadas pelo pesquisador quando relevantes.
 
 ## Definições das métricas
 
@@ -170,6 +170,14 @@ O script produz:
 Uma estrutura de relatório adequada contém pergunta/hipótese; versão e ambiente; parâmetros e duração de preparação/aquecimento/medição/drain; quantidade de repetições; tabela das taxas e erros; gráficos temporais com eventos; comparação e dispersão entre repetições; discussão das limitações. Para recuperação, examine os dados por tópico e a sequência de entregas antes/depois da falha. Um buraco agregado não mede sozinho o tempo de failover: tráfego em tópicos de outros brokers pode continuar normalmente.
 
 Sempre apresente `publish_errors`, `generator_dropped` e `loss_percent` juntos. A porcentagem de ausência usa somente envios locais com sucesso; ela não conta as publicações que já falharam na API. Um p95 menor durante a queda pode acontecer porque as mensagens lentas não chegaram; não é evidência de melhoria. `delivery_per_second` é fanout, portanto não compare diretamente com publicações/s como se fossem a mesma quantidade.
+
+## Retenção de metadata nos experimentos
+
+O projeto conserva tombstones e tópicos conhecidos sem expiração ou coleta automática, conforme [DECISOES.md](../DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido). Cada mutação durável regrava o checkpoint JSON completo. Esse estado pode aumentar memória/disco, tempo de snapshot e custo de alterações de catálogo.
+
+O runner cria estado novo entre execuções para evitar que históricos diferentes de tópicos confundam uma comparação de taxa, fanout ou payload. Dentro do mesmo cenário, um broker reiniciado usa o disco preservado, exercitando recuperação real. Usar `load` diretamente contra brokers já utilizados mantém seu histórico de tópicos; registre essa diferença ao comparar resultados.
+
+Carga de publicações não equivale a carga de criação/exclusão. O gerador cria seus tópicos na preparação e não executa um ciclo de criação/exclusão durante a medição. Assim, esses cenários não medem crescimento acumulado de tombstones nem sustentam uma conclusão de consumo de metadata limitado. Para investigar esse custo, varie o histórico de tópicos em um experimento separado, registre contagens de conhecidos/excluídos e tamanho dos checkpoints e compare com CPU/RSS e duração das operações. Redução manual dos registros não faz parte do experimento.
 
 ## Limites da medição
 
