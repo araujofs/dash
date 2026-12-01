@@ -94,3 +94,30 @@ func TestRouteBatchContinuityAndAtomicity(t *testing.T) {
 		t.Fatal("fresh generation snapshot failed")
 	}
 }
+
+func TestCreationCursorAndTombstoneWireContracts(t *testing.T) {
+	created := TopicCreated{TopicID: 8, LogicalID: "orders", Cursor: MetadataCursor{Origin: 2, Generation: "g", Revision: 26}}
+	got, err := DecodeTopicCreated(created.Encode())
+	if err != nil || got != created {
+		t.Fatalf("creation descriptor: %+v %v", got, err)
+	}
+	for _, data := range [][]byte{nil, {8, 0}, {8, 8, 18, 1, 'x'}} {
+		if _, err := DecodeTopicCreated(data); err == nil {
+			t.Fatal("incomplete creation accepted")
+		}
+	}
+	table := NormalizeRoutes(RouteTable{Deleted: []string{"deleted"}})
+	decoded, err := DecodeRouteTable(table.Encode())
+	if err != nil || !reflect.DeepEqual(decoded, table) {
+		t.Fatalf("tombstone round trip: %+v %v", decoded, err)
+	}
+	base := NormalizeRoutes(RouteTable{})
+	from := MetadataCursor{Origin: 2, Generation: "g", Revision: 1}
+	to := from
+	to.Revision++
+	batch := RouteBatch{Cursor: to, After: 1, Table: table}
+	applied, _, err := ApplyRouteBatch(base, from, batch)
+	if err != nil || !reflect.DeepEqual(applied, table) {
+		t.Fatal("tombstone delta lost", err)
+	}
+}

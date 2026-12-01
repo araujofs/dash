@@ -37,18 +37,18 @@ func TestClientRouteHistory(t *testing.T) {
 		t.Fatal("reading history advanced its revision")
 	}
 	table, next, err := message.ApplyRouteBatch(table, cursor, delta)
-	if err != nil || !reflect.DeepEqual(table, s.RoutingTable()) {
+	if err != nil || !reflect.DeepEqual(table, s.LocalCatalog()) {
 		t.Fatalf("delta differs from full table: %v", err)
 	}
 	if err := s.RemoveTopic("new", owner); err != nil {
 		t.Fatal(err)
 	}
 	deletion := s.RouteChanges(next)
-	if deletion.Snapshot || len(deletion.RemovedRoutes) != 1 {
+	if deletion.Snapshot || len(deletion.RemovedRoutes) != 1 || len(deletion.Table.Deleted) != 1 {
 		t.Fatal("missing removal delta")
 	}
 	caughtUp, caughtCursor, err := message.ApplyRouteBatch(base.Table, cursor, s.RouteChanges(cursor))
-	if err != nil || caughtCursor != deletion.Cursor || !reflect.DeepEqual(caughtUp, s.RoutingTable()) {
+	if err != nil || caughtCursor != deletion.Cursor || !reflect.DeepEqual(caughtUp, s.LocalCatalog()) {
 		t.Fatal("retained backlog did not catch up in one batch", err)
 	}
 	if err := s.AddTopic("another", owner); err != nil {

@@ -1,0 +1,16 @@
+{
+  "duration": "40s",
+  "warmup": "3s",
+  "drain": "3s",
+  "rate": 500,
+  "publishers": 2,
+  "subscribers": 2,
+  "topics": 3,
+  "payload_bytes": 256,
+  "sync_interval": "500ms",
+  "failover_after": "1500ms",
+  "events": [
+    {"at_seconds": 10, "broker": 2, "action": "kill"},
+    {"at_seconds": 25, "broker": 2, "action": "start"}
+  ]
+}

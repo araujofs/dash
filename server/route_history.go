@@ -54,6 +54,11 @@ func routeDifference(before, after message.RouteTable) message.RouteBatch {
 	}
 	slices.Sort(b.RemovedRoutes)
 	slices.Sort(b.RemovedBrokers)
+	for _, key := range after.Deleted {
+		if !slices.Contains(before.Deleted, key) {
+			b.Table.Deleted = append(b.Table.Deleted, key)
+		}
+	}
 	return b
 }
 
@@ -63,7 +68,7 @@ func (s *Server) RouteChanges(from message.MetadataCursor) message.RouteBatch {
 	h := &s.routeHistory
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	table := s.RoutingTable()
+	table := s.LocalCatalog()
 	if !h.cursor.Valid() {
 		h.cursor = message.MetadataCursor{Origin: s.Id, Generation: rand.Text(), Revision: 1}
 		h.table = table
@@ -102,6 +107,7 @@ func (s *Server) RouteChanges(from message.MetadataCursor) message.RouteBatch {
 			routes, brokers := make(map[string]message.TopicRoute), make(map[uint16]message.BrokerEndpoint)
 			removedRoutes, removedBrokers := make(map[string]bool), make(map[uint16]bool)
 			for _, entry := range h.records[i:] {
+				batch.Table.Deleted = append(batch.Table.Deleted, entry.batch.Table.Deleted...)
 				for _, r := range entry.batch.Table.Routes {
 					routes[r.LogicalID] = r
 					delete(removedRoutes, r.LogicalID)
@@ -133,10 +139,40 @@ func (s *Server) RouteChanges(from message.MetadataCursor) message.RouteBatch {
 			}
 			slices.SortFunc(batch.Table.Routes, func(a, b message.TopicRoute) int { return strings.Compare(a.LogicalID, b.LogicalID) })
 			slices.SortFunc(batch.Table.Brokers, func(a, b message.BrokerEndpoint) int { return int(a.ID) - int(b.ID) })
+			slices.Sort(batch.Table.Deleted)
+			batch.Table.Deleted = slices.Compact(batch.Table.Deleted)
 			slices.Sort(batch.RemovedRoutes)
 			slices.Sort(batch.RemovedBrokers)
 			return batch
 		}
 	}
 	return message.RouteBatch{Cursor: h.cursor, Snapshot: true, Table: h.table}
+}
+
+// LocalCatalog advertises only local hosting claims and durable deletions.
+// Other endpoints are discovery hints, never remote hosting claims.
+func (s *Server) LocalCatalog() message.RouteTable {
+	states := s.ClusterMetadata()
+	var table message.RouteTable
+	for _, state := range states {
+		b := state.Metadata
+		table.Brokers = append(table.Brokers, message.BrokerEndpoint{ID: b.ID, TCPAddr: b.TCPAddr, Available: state.Available})
+		if b.ID != s.Id {
+			continue
+		}
+		for _, t := range b.RemovedTopics {
+			table.Deleted = append(table.Deleted, t.LogicalID)
+		}
+		for _, t := range b.Topics {
+			if slices.Contains(table.Deleted, t.LogicalID) {
+				continue
+			}
+			udp := ""
+			if len(b.UDPAddrs) > 0 {
+				udp = b.UDPAddrs[int(t.ID)%len(b.UDPAddrs)]
+			}
+			table.Routes = append(table.Routes, message.TopicRoute{LogicalID: t.LogicalID, Name: t.Name, BrokerID: b.ID, TopicID: t.ID, TCPAddr: b.TCPAddr, UDPAddr: udp, OwnerName: t.OwnerName, HomeBrokerID: t.HomeBrokerID})
+		}
+	}
+	return message.NormalizeRoutes(table)
 }

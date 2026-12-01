@@ -1,161 +1,97 @@
 # dash
-Middleware pub/sub simples.
 
-## RPC entre brokers
+Middleware pub/sub em Go com três brokers locais, catálogo persistente, sincronização incremental de metadata e recuperação automática das conexões dos clientes. As publicações usam UDP best effort; a recuperação do catálogo não persiste nem reproduz mensagens.
 
-O servidor oferece ping e sincronização de metadata com `net/rpc`, em uma porta separada do controle dos clientes. Alterações usam deltas; brokers novos ou muito atrasados recebem um snapshot paginado e depois os deltas posteriores. O catálogo remoto é separado dos tópicos hospedados. O reconciliador cria hospedagens locais apenas quando o broker é selecionado para recuperar um tópico.
+## Executar
 
-O projeto usa três brokers locais com peers fixos. Exemplo para o broker 1, com os brokers 2 e 3 em `127.0.0.1:9002` e `127.0.0.1:9003`:
+Use uma versão do Go compatível com [go.mod](go.mod) e compile os executáveis:
 
-```go
-func runBroker(ctx context.Context) error {
-    broker, err := server.NewPersistentServer(1, 8001, "./data/broker-1")
-    if err != nil {
-        return err
-    }
-    return broker.Run(ctx, server.RPCConfig{
-        ListenAddr: "127.0.0.1:9001",
-        Peers: []server.PeerConfig{
-            {ID: 2, RPCAddr: "127.0.0.1:9002"},
-            {ID: 3, RPCAddr: "127.0.0.1:9003"},
-        },
-    })
-}
+```bash
+go build -o bin/ ./cmd/...
 ```
 
-Os brokers 2 e 3 usam IDs, portas e diretórios próprios e configuram reciprocamente os outros dois peers. Use TCP `8001/8002/8003`, RPC `9001/9002/9003` e dados em `./data/broker-1`, `./data/broker-2` e `./data/broker-3`. A lista é estática e recíproca. `Run` inicia os serviços TCP, UDP e RPC com encerramento conjunto. As funções `ListenTCP`, `ListenUDP` e `ListenRPC` também podem ser usadas separadamente.
+Abra três terminais, um comando em cada:
 
-- `ListenAddr` aceita porta `0`; `RPCAddress()` retorna o endereço efetivo após iniciar a escuta.
-- Para escutar em `0.0.0.0` ou `::`, configure `AdvertiseAddr` com um endereço acessível. Se sua porta for `0`, será substituída pela porta efetivamente aberta.
-- `ClusterMetadata()` retorna cópias dos metadados locais/remotos e seus estados de disponibilidade e sincronização.
-- `SyncInterval`, `Timeout`, `HistoryEvents`, `HistoryBytes` e `SnapshotTTL` configuram os padrões de 5 s, 2 s, 4096 eventos, 4 MiB e 60 s. `FailoverAfter` é por padrão `3 * SyncInterval`, e `FailoverInterval` é `min(SyncInterval, 1 s)`.
-- Cada bloco codificado de deltas ou snapshot tem até 16 KiB. Eventos maiores são fragmentados. O RPC não está sujeito ao payload TCP de 256 bytes dos clientes.
-- O cancelamento do contexto encerra listener, conexões RPC e goroutines. O histórico permanece no objeto `Server`; criar outro objeto inicia uma nova geração.
-
-O modelo é eventual. `NewPersistentServer` carrega e grava metadata em disco; `NewServer` continua disponível para execução somente em memória. Sessões, inscrições e publicações não são persistidas nem replicadas como conexões. Veja os componentes, métodos e fluxos de recuperação em [PROTOCOLOS.md](PROTOCOLOS.md#rpc-entre-brokers) e as pendências em [DECISOES.md](DECISOES.md#pendências-remanescentes).
-
-O roteamento é responsabilidade do cliente: ele consulta os metadados e publica diretamente no broker responsável pelo tópico. Brokers não encaminham publicações entre si. O failover seleciona o substituto deterministicamente e o cliente restabelece suas sessões e inscrições; quando o original volta, os tópicos retornam a ele. A política prioriza disponibilidade sem quórum e aceita donos simultâneos durante partições, conforme [DECISOES.md](DECISOES.md#failover-e-retorno-ao-broker-original).
-
-## Cliente com recuperação automática
-
-```go
-c := client.New("alice", []string{"127.0.0.1:8001", "127.0.0.1:8002"})
-if err := c.Connect(ctx); err != nil {
-    return err
-}
-defer c.Close()
-
-logicalID, err := c.CreateTopic(ctx, "orders")
-if err != nil {
-    return err
-}
-if err := c.Subscribe(ctx, logicalID); err != nil {
-    return err
-}
-if err := c.Publish(ctx, logicalID, "message"); err != nil {
-    return err
-}
-msg, err := c.Receive(ctx)
+```bash
+./bin/broker --id 1
+./bin/broker --id 2
+./bin/broker --id 3
 ```
 
-Use um contexto que permaneça válido enquanto o cliente estiver em execução. `RetryInterval` (padrão 250 ms) e `Timeout` (2 s) podem ser configurados antes de `Connect`. Para um único endereço de bootstrap, também é possível usar `client.NewClient(name, client.Broker{TCPAddr: addr})` e chamar `Connect(ctx)`.
+O ID configura os outros dois peers, TCP `8001/8002/8003`, RPC `9001/9002/9003` e persistência em `data/broker-ID`. As portas UDP são alocadas na execução e anunciadas no catálogo. Reinicie com o mesmo ID e diretório para recuperar os dados.
 
-- O cliente aprende os endereços dos brokers pela tabela de rotas e mantém uma sessão/ID de cliente por destino.
-- `CreateTopic` escolhe o broker disponível com menos tópicos na visão conhecida, com desempate pelo menor ID. Se não conseguir conectar, tenta o próximo candidato; depois de enviar `ADD`, não repete o comando em outro broker. O balanceamento é aproximado porque a metadata se propaga de forma eventual.
-- O ID lógico permanece igual após transferência; ID local e endereços podem mudar. `Resolve(logicalID)` retorna a rota atual e `Routes()` retorna cópias das rotas conhecidas. Nomes ambíguos exigem uso do ID lógico.
-- `Subscribe` mantém a intenção de inscrição durante falhas. O monitor chama `Recover` automaticamente; `SubscriptionReady(logicalID)` indica se a inscrição da rota atual já foi restabelecida.
-- `GET_META` e `UPD_META` entregam snapshots ou deltas Protobuf paginados em até 256 bytes de payload. O cliente retoma pelo cursor `(Origin, Generation, Revision)`; `c.MetadataCursor()` retorna a última posição aplicada integralmente. Origem/geração diferente ou histórico expirado exigem snapshot. Configure a retenção antes da execução por `broker.RouteSync = server.RouteSyncConfig{HistoryEvents: 4096, HistoryBytes: 4 * 1024 * 1024}`.
-- Na ausência do original, vence a maior pontuação SHA-256 de `LogicalID/ID-do-broker` entre os disponíveis. Quando o original volta, ele é novamente preferido; a liberação no substituto espera observar a hospedagem no destino preferido.
-- O diretório conhecido e os tombstones (exclusões lógicas) são mantidos nos sobreviventes. Isso evita perder a identidade do tópico ou ressuscitar uma exclusão ao recuperar uma cópia antiga.
-- Conexões TCP são recriadas; sockets não são migrados. O cliente refaz reconhecimento, registro UDP e inscrições e publica diretamente no destino atual.
-- Não há replay automático de publicações durante falhas. UDP continua best effort, e a escolha sem quórum não garante um único dono em partições.
+Em outro terminal:
 
-Com `NewPersistentServer`, reiniciar os três brokers com os diretórios preservados recupera o catálogo e as exclusões. A carga local acontece no construtor; a convergência dos membros ocorre depois por RPC e pode ser acompanhada em `ClusterMetadata()`. Use o mesmo ID e diretório em cada reinício e feche o servidor com `Close` ao terminar; o diretório tem bloqueio exclusivo de processo. Um catálogo inválido causa erro na inicialização e não é sobrescrito silenciosamente.
-
-O checkpoint `catalog.json` é instalado com arquivo temporário, sincronização e rename. Criações/exclusões são confirmadas após gravação local; a replicação para os demais continua eventual. Uma falha de gravação exige reabrir o servidor para recuperar o último checkpoint. Os journals reiniciam com novas gerações; os clientes recebem um snapshot de recuperação e voltam aos deltas. Os diretórios devem ser preservados para recuperar o cluster; removê-los inicia uma base vazia e não é parte do procedimento de reinício.
-
-O contrato de metadata mudou: pedidos por hash e ACK `[0]` foram substituídos por cursores Protobuf. Atualize cliente e servidor juntos. As razões das escolhas e os limites estão em [DECISOES.md](DECISOES.md).
-
-## Alterações desde o commit `999578f`
-
-Referência: `feat: implementa encaminhamento UDP com buffers por cliente`.
-As alterações abaixo foram feitas depois desse commit e descrevem o estado atual da implementação.
-
-### Limites de payload
-
-Os limites de TCP e UDP agora se aplicam somente ao payload. Prefixos e headers ficam fora dessa conta.
-
-| Mensagem | Payload máximo | Prefixo e headers | Tamanho máximo completo |
-| --- | --- | --- | --- |
-| Controle TCP | 256 bytes | 4 bytes de prefixo + 3 bytes de headers | 263 bytes |
-| UDP `SEND` | 2048 bytes | 12 bytes + ID lógico do tópico | 2315 bytes |
-| UDP `FORWARDING` | 2048 bytes | 13 bytes + nome do remetente + ID lógico do tópico | 2571 bytes |
-
-Os tamanhos estão centralizados em `consts/consts.go`. `MAX_DATA_MESSAGE_SIZE` representa o maior datagrama possível, incluindo os headers de `FORWARDING`, e dimensiona o buffer de recepção UDP.
-
-### Mensagens de controle TCP
-
-- O encoder rejeita payloads acima de 256 bytes, sem truncamento.
-- O decoder rejeita mensagens completas acima de 263 bytes, prefixos que declarem corpos acima de 259 bytes e divergências entre o tamanho declarado e o recebido.
-- O prefixo de 4 bytes continua informando o tamanho do corpo: headers de 3 bytes mais payload, sem incluir o próprio prefixo.
-- Os tamanhos do prefixo e dos headers passaram a usar constantes próprias, separadas dos headers UDP.
-
-`ControlMessage.Encode()` passou de `[]byte` para `([]byte, error)`. As chamadas precisam tratar o erro:
-
-```go
-request := message.NewControlMessage(message.IDENTIFY, 0, []byte("alice"))
-packet, err := request.Encode()
-if err != nil {
-    return err
-}
-// Send packet over the TCP connection.
+```bash
+./bin/client --name alice
 ```
 
-`ReadControlMessage` já lê prefixo e corpo com `io.ReadFull` e valida o tamanho antes de alocar o corpo. O decoder do frame completo permanece disponível por compatibilidade. O atendimento TCP, `IDENTIFY` e os demais handlers descritos em [PROTOCOLOS.md](PROTOCOLOS.md) estão implementados.
-
-### Formatos distintos para `SEND` e `FORWARDING`
-
-As operações continuam usando `DataMessage`, mas `Operation` determina quais campos são codificados e decodificados.
+No console:
 
 ```text
-SEND:
-[operação: 1][tópico: 2][ClientID: 8][tamanho do ID lógico: 1][ID lógico: L][payload: até 2048]
-
-FORWARDING:
-[operação: 1][tópico: 2][ClientID: 8][tamanho do nome: 1][tamanho do ID lógico: 1][nome: N][ID lógico: L][payload: até 2048]
+create pedidos
+sub pedidos
+pub pedidos ola mundo
+wait 500ms
+routes
+cursors
+quit
 ```
 
-- Em `SEND`, o cliente envia o ID local e o `LogicalID` do tópico. O broker verifica os dois e descarta publicações com rota divergente.
-- Em `FORWARDING`, o broker preenche `Name` com o nome cadastrado do remetente e `LogicalID` com a identidade do tópico. Use `msg.LogicalID` para identificar o tópico retornado por `Receive`, inclusive após a mudança de broker. Atualize cliente e broker juntos para usar esse formato.
-- O nome cadastrado continua limitado a 255 bytes, compatível com o campo de tamanho de 1 byte do encaminhamento.
-- O encoder e o decoder UDP preservam os 2048 bytes de um payload válido, além do nome e do ID lógico em `FORWARDING`.
-- O decoder rejeita cabeçalhos incompletos e exige um ID lógico UTF-8 com 1 a 255 bytes em `SEND` e `FORWARDING`.
+Respostas e mensagens recebidas aparecem em JSON Lines. Mantenha subscribers vivos para receber e acompanhar a recuperação das inscrições. Nomes de cliente identificam o proprietário; LogicalID identifica o tópico entre brokers e reinícios.
 
-O construtor deixou de receber o nome. A assinatura atual é:
+## Arquitetura e garantias
 
-```go
-func NewMessage(operation Operation, topic uint16, clientID uint64, payload string) *DataMessage
+- Cada cliente mantém sessões e catálogos por origem, compõe suas rotas e publica diretamente no broker selecionado. Brokers trocam metadata por RPC; não fazem relay de publicações.
+- `UPD_META` atualiza os catálogos do cliente. `GET_META` atende sincronização inicial, retomada, recuperação explícita e prontidão de criações. Publicar com rota conhecida usa o cache; `PING` detecta sessões sem resposta.
+- Cursores `(Origin, Generation, Revision)` indicam posições independentes. Journals limitados permitem deltas; bases incompatíveis ou expiradas exigem snapshot. Um reinício cria novas gerações.
+- O checkpoint JSON guarda identidades, propriedade, hospedagens, diretório conhecido e tombstones. Confirmação é de gravação local; replicação é eventual. Sessões, inscrições de rede e payloads não são persistidos.
+- Tombstones e o diretório conhecido são retidos sem coleta automática. O custo de crescimento de memória/disco e das operações de catálogo é aceito no escopo atual; não se apagam exclusões por idade.
+- Um broker reiniciado recupera o disco antes de atender, mas ainda precisa convergir com os peers. Uma cópia atrasada pode anunciar estado antigo antes de aprender uma exclusão; o tombstone prevalece após convergência.
+
+O diagrama, os componentes e os motivos dessas escolhas estão em [DECISOES.md](docs/DECISOES.md#visão-da-arquitetura). Contratos de rede estão em [PROTOCOLOS.md](docs/PROTOCOLOS.md).
+
+## Failover e retorno ao original
+
+Um sobrevivente pode assumir tópicos sem quórum. O destino prefere o broker original; na sua ausência, rendezvous hashing escolhe um sobrevivente. O cliente aprende a hospedagem anunciada e refaz sessões e inscrições desejadas. Quando o original volta, ele é novamente preferido; o substituto espera observar a hospedagem no destino antes de liberar a sua.
+
+A disponibilidade é observada localmente: partições podem produzir donos simultâneos. Publicações durante falhas podem retornar erro ou se perder, mesmo quando o envio UDP local retorna sucesso. Não há confirmação de entrega, replay, consenso forte ou garantia de dono global exclusivo. Veja [a decisão de failover](docs/DECISOES.md#failover-e-retorno-ao-broker-original).
+
+## Avaliar com carga controlada
+
+Com as seis portas TCP/RPC livres, execute os cenários sequencialmente:
+
+```bash
+python3 scripts/run_scenario.py --config scenarios/baseline.json --out results/baseline-01
+python3 scripts/run_scenario.py --config scenarios/failover.json --out results/failover-01
 ```
 
-Exemplo de publicação:
+O runner Linux inicia seus próprios brokers, aplica falhas/reinícios e salva carga, entregas, erros, CPU/RSS e eventos em CSV/JSON. Ele reutiliza os discos dentro de um cenário e cria estado separado entre experimentos. A taxa, os clientes, os tópicos, o payload e as janelas são configuráveis. O diretório de saída não pode existir.
 
-```go
-msg := message.NewMessage(message.SEND, topicID, clientID, "message")
-msg.LogicalID = logicalID
-packet := msg.Encode()
+Para gerar PNG, SVG e um rascunho de relatório:
+
+```bash
+python3 -m venv /tmp/dash-plots
+/tmp/dash-plots/bin/python -m pip install -r scripts/requirements.txt
+/tmp/dash-plots/bin/python scripts/plot_results.py \
+  results/baseline-01 results/failover-01 --out results/report-01
 ```
 
-### Documentação e validação
+As métricas distinguem descartes do gerador, erros de publicação e entregas ausentes após o drain. Gerador e brokers compartilham a máquina; conclusões de desempenho exigem configuração registrada e repetições. O guia de avaliação explica as fórmulas e limitações.
 
-[PROTOCOLOS.md](PROTOCOLOS.md) e [DECISOES.md](DECISOES.md) foram alinhados aos limites e formatos atuais. A pendência de substituir o tamanho literal dos headers de controle por constantes foi removida de [MELHORIAS.md](MELHORIAS.md).
+## Documentação e validação
 
-Os testes foram ampliados para cobrir:
+- [Decisões e arquitetura](docs/DECISOES.md): responsabilidades, fluxos, persistência, retenção e limites aceitos.
+- [Protocolos](docs/PROTOCOLOS.md): mensagens, codecs, cursores, deltas, snapshots e RPC.
+- [Biblioteca](docs/BIBLIOTECA.md): API, contextos, criação e recuperação.
+- [Comandos e flags](docs/COMANDOS.md): broker, cliente e gerador de carga.
+- [Casos de teste](docs/CASOS_DE_TESTE.md): fanout, exclusão, falhas e recuperação persistente.
+- [Avaliação de desempenho](docs/AVALIACAO_DESEMPENHO.md): cenários, estatísticas, gráficos e relatório.
 
-- Payloads TCP de até 256 bytes, rejeição de 257 bytes e validação do prefixo.
-- Codificação e decodificação dos formatos específicos de `SEND` e `FORWARDING`, incluindo a ordem dos bytes dos headers.
-- Omissão do nome em `SEND`, nomes UTF-8 e rejeição de headers incompletos em `FORWARDING`.
-- Payloads UDP de 2048 bytes e truncamento do excesso, sem descontar os headers.
-- Limite de 255 bytes para nomes cadastrados.
-- Rejeição de publicações com ID local reutilizado e preservação de todo o payload de 2048 bytes em uma publicação válida.
+```bash
+go test ./...
+go test -race ./...
+go vet ./...
+```
 
-A implementação foi validada com `go test -race ./...` após essas alterações.
+As verificações são executadas por esses comandos; o repositório não contém workflow de CI. Binários, discos e resultados de experimentos ficam fora do versionamento. O escopo continua fixo em três brokers locais com dados preservados.

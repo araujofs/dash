@@ -1,0 +1,11 @@
+{
+  "duration": "30s",
+  "warmup": "3s",
+  "drain": "2s",
+  "rate": 500,
+  "publishers": 2,
+  "subscribers": 2,
+  "topics": 3,
+  "payload_bytes": 256,
+  "events": []
+}

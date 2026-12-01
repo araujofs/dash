@@ -19,6 +19,7 @@ message RouteTable {
   string version = 1;
   repeated TopicRoute routes = 2;
   repeated BrokerEndpoint brokers = 3;
+  repeated string deleted = 4;
 }
 message RoutePage {
   string version = 1;
@@ -40,4 +41,11 @@ message RouteBatch {
   RouteTable table = 4;
   repeated string removed_routes = 5;
   repeated uint32 removed_brokers = 6;
+}
+
+// Successful ADD: status byte 0 followed by this message.
+message TopicCreated {
+ uint32 topic_id = 1;
+ string logical_id = 2;
+ MetadataCursor cursor = 3;
 }

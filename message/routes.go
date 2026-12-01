@@ -26,6 +26,7 @@ type RouteTable struct {
 	Version string
 	Routes  []TopicRoute
 	Brokers []BrokerEndpoint
+	Deleted []string // Logical deletions, distinct from hosting removals.
 }
 type RoutePage struct {
 	Version   string
@@ -67,6 +68,9 @@ func (t RouteTable) Encode() []byte {
 			v = protoUint(v, 3, 1)
 		}
 		b = protoBytes(b, 3, v)
+	}
+	for _, key := range t.Deleted {
+		b = protoBytes(b, 4, []byte(key))
 	}
 	return b
 }
@@ -187,6 +191,11 @@ func DecodeRouteTable(data []byte) (RouteTable, error) {
 				return err
 			}
 			table.Routes = append(table.Routes, r)
+		case 4:
+			if f.wire != 2 {
+				return fmt.Errorf("invalid tombstone")
+			}
+			table.Deleted = append(table.Deleted, string(f.data))
 		case 3:
 			if f.wire != 2 {
 				return fmt.Errorf("invalid broker")

@@ -1,8 +1,8 @@
 # Definições de protocolos
 
-As operações terão numeração continuada entre mensagens de controle e mensagens de dados.
+As operações usam numeração compartilhada entre mensagens de controle e de dados. A implantação do projeto contém três brokers locais com peers fixos; [DECISOES.md](DECISOES.md#visão-da-arquitetura) descreve os componentes e os fluxos.
 
-A aplicação deve levar em conta que os bytes estão sendo enviados de maneira Big Endian.
+Headers próprios e prefixos de tamanho usam Big Endian. Campos Protobuf e Gob seguem a codificação de seus respectivos formatos.
 
 ## Controle
 
@@ -12,9 +12,9 @@ A aplicação deve levar em conta que os bytes estão sendo enviados de maneira 
 - UNSUB (1): desinscrever-se de tópico
 - ADD (2): criar tópico
 - DEL (3): deletar tópico
-- UPD_META (4): atualizar cache de metadados do cluster (servidor envia quando houver uma alteração)
-- GET_META (5): atualizar cache de metadados do cluster (cliente envia quando precisar dos metadados sob demanda)
-- PING (6): verificar se servidor/cliente ainda está ativo
+- UPD_META (4): enviar alterações do catálogo local; o cliente confirma a posição aplicada por cursor
+- GET_META (5): consultar o catálogo da origem por cursor, para sincronização ou recuperação
+- PING (6): verificar se o broker responde na conexão de controle
 - IDENTIFY (9): reconhecer/cadastrar um cliente pelo nome e retornar seu ID
 - REGISTER_UDP (10): registrar a porta UDP de entrega pela sessão TCP identificada
 
@@ -30,14 +30,14 @@ A aplicação deve levar em conta que os bytes estão sendo enviados de maneira 
 
 ### Decisões
 
-- As mensagens (headers + payload) devem ser prefixadas por 4 bytes. O prefixo informa o tamanho do corpo (headers + payload), sem contar os próprios 4 bytes.
+- As mensagens (headers + payload) são prefixadas por 4 bytes. O prefixo informa o tamanho do corpo (headers + payload), sem contar os próprios 4 bytes.
 - O payload de cada mensagem TCP tem no máximo 256 bytes. Os 4 bytes de prefixo e os 3 bytes de headers ficam fora desse limite, permitindo até 263 bytes no total. O tamanho declarado no prefixo deve ficar entre 3 e 259 bytes.
 - Mensagens acima do limite devem ser rejeitadas, sem truncar o payload.
-- Os headers das mensagens serão os seguintes (em ordem):
+- Os headers das mensagens são os seguintes (em ordem):
   - Operação - 1 byte
   - Tópico - 2 bytes (deve ser 0 em caso de a operação não precisar)
-- Metadados do cluster devem ser enviados utilizando Protobuf, focando em eficiência de tamanho e velocidade, evitando grandes atrasos nas atualizações de metadados
-- As seguintes operações devem retornar 0 para sucesso e 1 para falha:
+- Catálogos dos clientes usam Protobuf paginado para manter o limite de payload por mensagem. Cada origem anuncia hospedagens locais, exclusões conhecidas e endpoints de descoberta.
+- As seguintes operações retornam status inicial 0 para sucesso e 1 para falha:
   - SUB
   - UNSUB
   - ADD
@@ -45,13 +45,9 @@ A aplicação deve levar em conta que os bytes estão sendo enviados de maneira 
   - PING
 - `UPD_META` usa lotes Protobuf e confirmação por cursor, conforme a seção de metadata; não usa status `[0]`/`[1]`.
 - `SUB` e `UNSUB` identificam o cliente pela sessão estabelecida em `IDENTIFY`. A requisição leva o ID local do tópico no header e o `LogicalID` no payload.
-- GET_META deve retornar e UPD_META deve enviar os seguintes dados:
-  - Brokers ativos
-    - Tópicos
-      - Nome
-      - Identificador
+- `GET_META` e `UPD_META` usam `RouteBatch` e `RoutePage`: cursor, snapshot/delta, hospedagens locais com identidade e endereços, remoções, tombstones e endpoints de descoberta. A composição da visão do cluster é feita pelo cliente, conforme [Metadata dos clientes e roteamento](#metadata-dos-clientes-e-roteamento).
 - O limite de 256 bytes de payload TCP vale tanto para requisições quanto para respostas.
-- Cliente deve confiar no tamanho das respostas do servidor
+- O receptor lê o comprimento declarado com `io.ReadFull` e valida os limites e a correspondência do frame; não assume que uma leitura TCP entrega uma mensagem completa.
 
 ## Dados
 
@@ -79,7 +75,7 @@ A aplicação deve levar em conta que os bytes estão sendo enviados de maneira 
 - Em `SEND`, o cliente deve preencher seu ID obtido por `IDENTIFY`. O servidor identifica o remetente exclusivamente por esse ID; IDs zero, desconhecidos ou removidos são descartados.
 - O cliente consulta os metadados para localizar o broker responsável pelo tópico e envia `SEND` com o ID local e o `LogicalID` da rota. O broker confere os dois IDs antes de enfileirar a publicação e descarta os datagramas com rota divergente. A entrega usa UDP sem confirmação.
 - O endereço UDP de origem não é usado para identificar o remetente. `Client.UdpAddr` continua sendo o destino usado para enviar mensagens aos inscritos.
-- Em `FORWARDING`, o servidor preenche `Name` com o nome cadastrado do remetente e `LogicalID` com a identidade do tópico encaminhado. `Receive()` devolve essa identidade à aplicação. Atualize cliente e broker juntos ao adotar o novo formato.
+- Em `FORWARDING`, o servidor preenche `Name` com o nome cadastrado do remetente e `LogicalID` com a identidade do tópico encaminhado. `Receive()` devolve essa identidade à aplicação. Cliente e broker devem usar o mesmo formato de datagrama.
 - O cliente obtém seu ID pela operação de controle `IDENTIFY` e o envia no cabeçalho de cada mensagem UDP.
 
 ## RPC entre brokers
@@ -155,26 +151,32 @@ Falhas preservam o último catálogo e o cursor, marcando o peer indisponível e
 
 ### Metadata dos clientes e roteamento
 
-O schema `message/routes.proto` define `TopicRoute`, `BrokerEndpoint`, `RouteTable`, `MetadataCursor`, `RouteBatch` e `RoutePage`. O codec em Go não depende de runtime externo. Os números Protobuf seguem sua própria codificação; Big Endian aplica-se aos headers próprios e ao prefixo TCP.
+O schema `message/routes.proto` define `TopicRoute`, `BrokerEndpoint`, `RouteTable`, `MetadataCursor`, `RouteBatch`, `TopicCreated` e `RoutePage`. O codec em Go não depende de runtime externo. Os números Protobuf seguem sua própria codificação; Big Endian aplica-se aos headers próprios e ao prefixo TCP.
 
 | Tipo | Conteúdo |
 | --- | --- |
 | `MetadataCursor` | `origin` (broker), `generation` (journal) e `revision` (última posição aplicada) |
-| `RouteTable` | Hash do conteúdo final, rotas e endpoints de brokers |
+| `RouteTable` | Hash do catálogo local, hospedagens dessa origem, endpoints de descoberta e tombstones em `deleted` |
 | `RouteBatch` | Cursor final, `after` (base), `snapshot`, tabela completa ou alterações, IDs lógicos de rotas removidas e IDs de brokers removidos |
 | `RoutePage` | Identificador do lote em `version`, offset em bytes, fragmento e `done` |
 
-`GET_META` recebe um cursor Protobuf ou payload vazio para obter uma base completa. Um cursor válido da mesma origem/geração recebe as alterações retidas em `(after, cursor.revision]`, reunidas até a revisão atual. Um cliente atualizado recebe um lote sem alterações com a mesma revisão. Sem base compatível, com revisão futura ou histórico expirado, recebe `snapshot=true`, `after=0` e a tabela completa. O campo antigo `RoutePage.unchanged` fica reservado por compatibilidade de schema e não é emitido pelo novo fluxo.
+`GET_META` recebe um cursor Protobuf ou payload vazio para obter uma base completa. Um cursor válido da mesma origem/geração recebe as alterações retidas em `(after, cursor.revision]`, reunidas até a revisão atual. Um cliente atualizado recebe um lote sem alterações com a mesma revisão. Sem base compatível, com revisão futura ou histórico expirado, recebe `snapshot=true`, `after=0` e a tabela completa. O campo `RoutePage.unchanged` fica reservado por compatibilidade de schema e não é emitido pelo fluxo atual.
 
-Cada broker mantém um journal da sua visão combinada de rotas, independente do journal de fatos RPC. A primeira visão tem revisão 1; mudanças observadas incrementam a revisão uma vez, independentemente da quantidade de clientes. A retenção padrão é de 4096 alterações ou 4 MiB, configurável em `Server.RouteSync` antes de iniciar os serviços. Um reinício cria nova geração. Revisões não são comparáveis entre origens, gerações ou tipos de journal.
+Cada broker mantém um journal do seu catálogo local (`LocalCatalog`), independente do journal de fatos RPC. Ele anuncia apenas suas hospedagens e os tombstones duráveis conhecidos; endpoints de peers são dicas de descoberta. A primeira visão tem revisão 1; mudanças observadas incrementam a revisão uma vez, independentemente da quantidade de clientes. A retenção padrão é de 4096 alterações ou 4 MiB, configurável em `Server.RouteSync` antes de iniciar os serviços. Um reinício cria nova geração. Revisões não são comparáveis entre origens, gerações ou tipos de journal.
 
 Uma resposta contém uma ou mais mensagens com `RoutePage` de até 256 bytes de payload, incluindo o envelope. `RoutePage.version` é o hash SHA-256 truncado em 16 bytes e representado em hexadecimal dos bytes do lote completo; `RouteTable.version` continua sendo o hash de conteúdo da tabela final, truncado em 8 bytes e representado em hexadecimal. O offset mede bytes e não substitui a revisão. O lote é fixado antes da transferência; alterações posteriores são recuperadas no próximo delta ou snapshot se o histórico expirar.
 
-Depois do primeiro `GET_META`, a sessão verifica mudanças a cada 100 ms e envia `UPD_META` pelo mesmo formato. O cliente confirma com `UPD_META` cujo payload é o cursor aplicado, sem nova resposta do servidor. O envio acompanha a sequência TCP; uma consulta com o cursor efetivamente aplicado repara o atraso. Consultas e pushes são serializados por sessão para preservar a ordem dos lotes.
+Depois do primeiro `GET_META`, a sessão verifica mudanças a cada 100 ms e envia `UPD_META` pelo mesmo formato. O cliente confirma com `UPD_META` cujo payload é o cursor aplicado, sem nova resposta do servidor. O envio acompanha a sequência TCP; uma consulta com o cursor efetivamente aplicado repara o atraso. Consultas e pushes são serializados por sessão para preservar a ordem dos lotes. A biblioteca cliente não faz consultas periódicas de catálogo em conexões saudáveis: usa os pushes para atualizar seu estado e `PING` para testar disponibilidade. `GET_META` continua servindo à inicialização, retomada, recuperação explícita e prontidão de criações. Publicações com rota conhecida usam o cache.
 
-O cliente escolhe uma origem ativa de metadata e ignora notificações de outras sessões ou conexões substituídas. Ao trocar de origem, pede um snapshot. Só aplica a atualização e avança o cursor depois de montar e validar o lote completo, limitado a 64 MiB. Lotes repetidos não retrocedem a tabela. Uma lacuna invalida o cursor e encerra a sessão para recuperar uma base completa na reconexão; uma transferência interrompida mantém a última tabela aplicada. O cliente valida também o hash da tabela resultante.
+O cliente acompanha todas as origens alcançáveis, cada uma com sua tabela e seu cursor. Descobertas a partir de um seed levam à abertura das outras sessões. Cada lote é validado antes de atualizar somente o catálogo da sua origem. Conexões substituídas são ignoradas; uma lacuna invalida somente o cursor afetado e a reconexão recupera sua base por snapshot. Uma transferência interrompida preserva o último catálogo aplicado. A montagem de um lote permanece limitada a 64 MiB.
 
-Este contrato substitui as requisições por hash e o ACK `[0]`; exige atualização conjunta de cliente e servidor.
+A tabela de rotas é composta no cliente por `LogicalID`: exclusões conhecidas prevalecem; só são consideradas hospedagens de origens sincronizadas na conexão atual; o original tem preferência; entre as demais hospedagens utilizáveis, aplica-se rendezvous hashing. O cliente usa a disponibilidade das conexões TCP, que pode diferir da visão RPC dos brokers. Anúncios tardios não vencem pela ordem de chegada.
+
+`RemovedRoutes` remove apenas hospedagens daquele catálogo. `RouteTable.deleted` carrega exclusões lógicas explícitas; em deltas contém as novas exclusões, e em snapshots todas as exclusões conhecidas da origem. O cliente retém a união dos tombstones conhecidos, inclusive quando outra origem reinicia. Hashes são verificados por catálogo individual, não na tabela derivada.
+
+O sucesso de `ADD` é `[0][TopicCreated Protobuf]`, com `topic_id`, `logical_id` e `cursor` do journal local que contém a criação. O cliente pede deltas diretamente ao criador e só conclui `CreateTopic` quando aplicou esse cursor ou uma revisão posterior da mesma geração e conhece a rota. A resposta `ADD` não avança por si só o cursor aplicado. Se a espera expirar, o método retorna o ID criado e um erro de prontidão; não há repetição automática de `ADD`.
+
+Clientes e brokers devem usar o mesmo contrato de catálogos por origem, cursores e confirmação `TopicCreated` de `ADD`.
 
 ### Funcionamento do cursor de metadata
 
@@ -188,22 +190,22 @@ message.MetadataCursor{
 }
 ```
 
-Esse exemplo significa: o cliente possui a visão de rotas do broker 2 correspondente à revisão 40 do histórico `geracao-A`. Os textos de geração usados aqui são ilustrativos; a implementação gera um identificador aleatório para cada novo histórico.
+Esse exemplo significa: o cliente possui o catálogo local do broker 2 correspondente à revisão 40 do histórico `geracao-A`. Os textos de geração usados aqui são ilustrativos; a implementação gera um identificador aleatório para cada novo histórico.
 
 | Campo | O que identifica | Quando muda |
 | --- | --- | --- |
-| `Origin` | ID estável do broker que produz o histórico | Quando o cliente passa a obter metadata de outro broker |
+| `Origin` | ID estável do broker que produz o histórico | É fixo para cada catálogo; cada conexão acompanha sua origem |
 | `Generation` | Instância do histórico daquela origem | Quando um novo servidor reconstrói seu histórico, inclusive após carregar o catálogo do disco |
 | `Revision` | Posição crescente dentro da mesma origem e geração | Quando o produtor registra uma mudança; no cliente, só avança após aplicar o lote completo |
 
-No histórico de rotas, o servidor inicia na revisão 1 e avança quando observa uma mudança na tabela combinada. Uma revisão pode reunir várias alterações de tópicos e brokers; ela não conta mensagens publicadas, clientes conectados, páginas ou chamadas `GET_META`. Consultar a mesma tabela não cria outra revisão. A rotina registra a visão observada nas consultas e verificações periódicas; estados intermediários entre duas observações podem ser consolidados.
+No histórico de rotas, o servidor inicia na revisão 1 e avança quando observa uma mudança no catálogo local. Uma revisão pode reunir várias alterações de tópicos e brokers; ela não conta mensagens publicadas, clientes conectados, páginas ou chamadas `GET_META`. Consultar a mesma tabela não cria outra revisão. A rotina registra a visão observada nas consultas e verificações periódicas; estados intermediários entre duas observações podem ser consolidados.
 
 #### Exemplo: snapshot inicial e avanço por deltas
 
 1. O cliente ainda não possui uma base e envia `GET_META` com payload vazio.
 2. O broker 2 envia um snapshot com `after=0` e cursor `(2, A, 40)`. O snapshot contém a tabela daquela revisão.
 3. O cliente monta todas as páginas, valida o lote e instala a tabela. Só então seu cursor passa a `(2, A, 40)`.
-4. A visão do broker avança até `(2, A, 43)`. O cliente consulta usando o cursor 40, ou recebe uma notificação incremental na sessão.
+4. O catálogo do broker avança até `(2, A, 43)`. O cliente consulta usando o cursor 40, ou recebe uma notificação incremental na sessão.
 5. O lote informa `after=40`, cursor final `(2, A, 43)` e as alterações necessárias para transformar a tabela da revisão 40 na da revisão 43.
 6. O cliente aplica o lote completo e passa para `(2, A, 43)`. Em um push, confirma com `UPD_META` contendo esse cursor.
 
@@ -229,7 +231,7 @@ Um cursor válido exige origem diferente de zero, geração preenchida e revisã
 
 **Reconexão à mesma origem:** o cliente conserva em memória a última tabela aplicada e seu cursor. Se o broker ainda possui a mesma geração e os registros necessários, a consulta retoma por deltas. Uma transferência interrompida não avança a posição aplicada.
 
-**Troca de origem:** se o broker 2 falhar e o cliente passar a consultar o broker 1, a implementação pede uma base completa. As revisões dos dois brokers descrevem sequências independentes: `(1, A, 43)` e `(2, A, 43)` não indicam a mesma tabela nem permitem ordenar qual visão é mais recente. As sessões dos outros destinos continuam atendendo inscrições e publicações, mas suas notificações não substituem a origem ativa.
+**Múltiplas origens e falha:** os brokers 1, 2 e 3 têm catálogos e cursores independentes no mesmo cliente. A queda do broker 2 não altera os cursores dos outros dois: apenas suas hospedagens deixam de ser selecionadas. O broker substituto anuncia a nova hospedagem em seu próprio fluxo. Quando o broker 2 retorna, o cliente recupera somente sua base. `(1, A, 43)` e `(2, A, 43)` não indicam a mesma tabela nem ordenam qual anúncio é mais recente.
 
 **Reinício do broker:** o ID de origem é preservado, mas o catálogo recuperado gera um novo histórico. Por exemplo, `(2, A, 43)` passa a ter como sucessor uma base `(2, B, 1)`, obtida por snapshot. A revisão 1 da geração B pertence a outra sequência. Os journals não são persistidos; conservar apenas o contador 43 não permitiria reproduzir os deltas antigos.
 
@@ -247,9 +249,9 @@ Se o cliente está em 40 e recebe um delta novo com `after=42`, falta a base esp
 
 #### Relação com o cursor RPC
 
-RPC e clientes compartilham `MetadataCursor` e a regra de avançar somente após aplicação integral, mas cada tipo de journal possui sua própria geração e sequência. O RPC acompanha os fatos de uma origem; o histórico dos clientes acompanha a visão de rotas que combina os três brokers. Um cursor RPC não deve ser usado em `GET_META` como se apontasse para o journal de rotas.
+RPC e clientes compartilham `MetadataCursor` e a regra de avançar somente após aplicação integral, mas cada tipo de journal possui sua própria geração e sequência. O RPC acompanha os fatos de uma origem; o histórico dos clientes acompanha as hospedagens e exclusões anunciadas por uma única origem. Um cursor RPC não deve ser usado em `GET_META` como se apontasse para o journal de rotas.
 
-O cursor ordena metadata dentro de um histórico. Ele não confirma entrega de publicações UDP nem representa consenso ou uma revisão global do cluster. `Client.MetadataCursor()` permite consultar a última posição aplicada pela biblioteca; sua base é mantida junto da tabela de rotas.
+O cursor ordena metadata dentro de um histórico. Ele não confirma entrega de publicações UDP nem representa consenso ou uma revisão global do cluster. `Client.MetadataCursors()` retorna as posições por broker; cada cursor é mantido junto de seu catálogo. `MetadataCursor()` permanece como compatibilidade de código e retorna o menor ID conhecido, sem representar o conjunto.
 
 ### Demais operações de controle implementadas
 
@@ -259,12 +261,12 @@ Todas as operações exigem uma sessão identificada, exceto `IDENTIFY`. Erros d
 | --- | --- | --- |
 | `IDENTIFY` | Tópico 0; nome UTF-8 no payload | `[0][ClientID uint64 Big Endian]` |
 | `REGISTER_UDP` | Tópico 0; porta UDP em 2 bytes Big Endian | `[0]` |
-| `ADD` | Tópico 0; nome do tópico no payload | `[0][ID local uint16 Big Endian][LogicalID UTF-8]` |
+| `ADD` | Tópico 0; nome do tópico no payload | `[0][TopicCreated Protobuf]`, incluindo o cursor exigido |
 | `DEL` | ID local no header; `LogicalID` UTF-8 no payload | `[0]` |
 | `SUB` / `UNSUB` | ID local no header; `LogicalID` UTF-8 no payload | `[0]` |
 | `PING` | Payload vazio | `[0]` |
 
-`REGISTER_UDP` combina a porta enviada com o IP observado na conexão TCP. Ele não determina a identidade de `SEND`, que continua sendo o ID do header. Redes com tradução de porta UDP exigem uma extensão futura de registro.
+`REGISTER_UDP` combina a porta enviada com o IP observado na conexão TCP. Ele não determina a identidade de `SEND`, que continua sendo o ID do header. Redes com tradução de porta UDP não fazem parte do escopo atual.
 
 `SUB` e `UNSUB` conferem o `LogicalID` do tópico sob o mesmo bloqueio usado para alterar a inscrição. O broker rejeita uma rota desatualizada quando os IDs correspondem a tópicos diferentes. Para uma rota válida, as operações TCP são idempotentes e podem ser repetidas após reconexão. Os métodos Go de inscrição por nome continuam retornando erro para inscrições duplicadas ou remoções inexistentes. Desconectar um cliente retira suas inscrições e encerra seu worker, preservando os tópicos para reconexão.
 
@@ -286,12 +288,20 @@ Se duas identidades de origem possuírem o mesmo nome, elas permanecem distintas
 
 Tombstones se propagam para que uma cópia antiga não ressuscite um tópico excluído após a convergência. Com `NewPersistentServer`, eles e o diretório conhecido são duráveis e permanecem retidos. O checkpoint versionado inclui as hospedagens locais e é restaurado antes do atendimento; endereços e disponibilidade são recalculados. Arquivos temporários não substituem o último checkpoint válido. Cópias atrasadas são reconciliadas por RPC. Com `NewServer`, o estado permanece somente em memória.
 
+### Persistência e retenção de exclusões
+
+O checkpoint `catalog.json` conserva hospedagens, diretório conhecido e tombstones; os journals limitados ficam em memória e recebem novas gerações no reinício. O descarte de eventos do journal não descarta fatos do catálogo.
+
+Tombstones e tópicos conhecidos não expiram e não têm coleta automática. Isso preserva a memória das exclusões contra cópias antigas e contra a recuperação de tópicos ainda presentes no diretório conhecido. Memória, disco e custo de snapshot/gravação podem crescer com a criação/exclusão de tópicos; esse custo é aceito para o projeto local. A [decisão de retenção](DECISOES.md#retenção-de-tombstones-e-do-diretório-conhecido) não estabelece compactação como requisito pendente.
+
+O cursor `(Origin, Generation, Revision)` permite sincronizar um histórico, mas não autoriza limpar exclusões. Não existe versão global persistente de compactação nem bloqueio de admissão que obrigue um broker atrasado a sincronizar antes de anunciar seu estado. Carregar o disco indica recuperação local; a exclusão prevalece após a convergência com os peers.
+
 ### API de execução e cliente
 
 `Server.Run(ctx, RPCConfig)` inicia TCP de clientes, UDP e RPC; uma falha de serviço ou cancelamento encerra o conjunto. Também é possível executar `ListenTCP`, `ListenUDP` e `ListenRPC` separadamente. `Server.Close` fecha os listeners e solicita o encerramento RPC; os loops aguardam as rotinas que iniciaram antes de retornar.
 
-`client.New(name, seedsTCP)` cria o cliente. `Connect(ctx)` inicia reconhecimento, consulta de rotas e monitor de recuperação. `Subscribe` guarda a identidade lógica desejada; `Recover` atualiza rotas e restaura inscrições automaticamente; `SubscriptionReady` permite consultar se a inscrição atual já foi restabelecida. `Publish` envia diretamente ao endereço UDP da rota, usando o ID da sessão daquele broker. `Receive` lê `FORWARDING`, e `Close` encerra sessões e socket UDP.
+`client.New(name, seedsTCP)` cria o cliente. `Connect(ctx)` inicia reconhecimento, consulta de rotas e monitor de recuperação. `Subscribe` guarda a identidade lógica desejada; a manutenção automática restaura inscrições após mudanças de rota ou reconexão, e `Recover` força sincronização e restauração; `SubscriptionReady` permite consultar se a inscrição atual já foi restabelecida. `Publish` envia diretamente ao endereço UDP da rota, usando o ID da sessão daquele broker. `Receive` lê `FORWARDING`, e `Close` encerra sessões e socket UDP.
 
 As rotas novas são aplicadas antes de refazer as inscrições, portanto conhecer a rota não implica que a inscrição já esteja pronta; use `SubscriptionReady` quando essa distinção importar. Falhas e ausência de rota podem resultar em erro de publicação. Não há fila durável nem retransmissão automática de datagramas enviados durante a falha.
 
-O failover recupera a disponibilidade de tópicos e reconecta clientes vivos. `NewPersistentServer(id, tcpPort, dataDir)` permite recuperar o catálogo após reinício completo dos três brokers locais com diretórios preservados. Gravações locais e fatos aprendidos de peers são persistidos antes de confirmar suas revisões aplicadas; sessões e publicações continuam fora do checkpoint. A carga local não implica convergência com os peers. Descoberta dinâmica, outras topologias e consenso forte ficam fora desta etapa. Veja os motivos em `DECISOES.md`.
+O failover recupera a disponibilidade de tópicos e reconecta clientes vivos. `NewPersistentServer(id, tcpPort, dataDir)` permite recuperar o catálogo após reinício completo dos três brokers locais com diretórios preservados. Gravações locais e fatos aprendidos de peers são persistidos antes de confirmar suas revisões aplicadas; sessões e publicações continuam fora do checkpoint. A carga local não implica convergência com os peers. Descoberta dinâmica, outras topologias e consenso forte ficam fora do escopo atual. Veja os motivos em [DECISOES.md](DECISOES.md).
