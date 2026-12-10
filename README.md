@@ -81,6 +81,14 @@ As métricas distinguem descartes do gerador, erros de publicação e entregas a
 
 ## Documentação e validação
 
+Para validar disponibilidade, latência e entrega best effort com critérios explícitos e três repetições por condição:
+
+```bash
+python3 scripts/validate_requirements.py --out results/validacao-01 --repeats 3
+```
+
+A matriz inclui carga nominal, maior fanout, falha de um broker, operação com um sobrevivente e reinício completo. Critérios, testes de perda controlada e geração do relatório em PDF estão em [Casos de teste](docs/CASOS_DE_TESTE.md#validação-orientada-aos-objetivos-do-projeto) e [Avaliação de desempenho](docs/AVALIACAO_DESEMPENHO.md#matriz-de-evidências-para-o-relatório-técnico).
+
 - [Decisões e arquitetura](docs/DECISOES.md): responsabilidades, fluxos, persistência, retenção e limites aceitos.
 - [Protocolos](docs/PROTOCOLOS.md): mensagens, codecs, cursores, deltas, snapshots e RPC.
 - [Biblioteca](docs/BIBLIOTECA.md): API, contextos, criação e recuperação.

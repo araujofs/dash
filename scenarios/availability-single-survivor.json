@@ -1,0 +1,12 @@
+{
+  "duration": "24s", "warmup": "2s", "drain": "2s",
+  "rate": 1000, "publishers": 4, "subscribers": 4, "topics": 6,
+  "payload_bytes": 256, "queue": 64, "sample_interval": "500ms",
+  "sync_interval": "500ms", "failover_after": "1500ms", "broker_timeout": "500ms",
+  "events": [
+    {"at_seconds": 5, "broker": 1, "action": "kill"},
+    {"at_seconds": 5, "broker": 2, "action": "kill"},
+    {"at_seconds": 14, "broker": 1, "action": "start"},
+    {"at_seconds": 15, "broker": 2, "action": "start"}
+  ]
+}

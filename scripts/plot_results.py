@@ -21,8 +21,14 @@ def main():
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+        from cycler import cycler
     except ImportError:
         parser.error("install scripts/requirements.txt in a Python virtual environment")
+    plt.rcParams.update({
+        "axes.prop_cycle": cycler(color=["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#56B4E9", "#E69F00"]),
+        "text.color": "black", "axes.labelcolor": "black", "axes.edgecolor": "black",
+        "xtick.color": "black", "ytick.color": "black",
+    })
     out = Path(args.out)
     if out.exists():
         parser.error("--out must not exist")
@@ -85,7 +91,8 @@ def main():
             ax.grid(alpha=.2)
             ax.axvline(s["measurement_seconds"], color="grey", linestyle=":", alpha=.7)
             for event in events:
-                ax.axvline(float(event["actual_seconds"]), color="red", alpha=.3, linestyle="--")
+                ax.axvline(float(event["actual_seconds"]), color="#B23A33" if event["action"] == "kill" else "#32704C", alpha=.6,
+                           linestyle="--" if event["action"] == "kill" else ":")
         description = "; ".join(f"{e['action']} B{e['broker']} em {float(e['actual_seconds']):.2f}s" for e in events)
         fig.suptitle(f"{label} — {cfg['target_messages_per_second']} msg/s, {cfg['subscribers']} assinantes\n{description or 'Sem falhas injetadas'}")
         save(fig, dest / "timeseries")

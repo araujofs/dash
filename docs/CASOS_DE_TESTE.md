@@ -2,6 +2,51 @@
 
 Este roteiro valida o comportamento funcional e prepara os experimentos de desempenho. Use [COMANDOS.md](COMANDOS.md) como referência das flags e [BIBLIOTECA.md](BIBLIOTECA.md) para entender as garantias. Publicação UDP pode se perder: uma mensagem isolada ausente exige diagnóstico, e não implica automaticamente defeito no catálogo.
 
+## Validação orientada aos objetivos do projeto
+
+Para uma apresentação, use os ensaios abaixo como evidências de disponibilidade, latência e entrega best effort. A aprovação depende das assertivas e das métricas, não apenas de o processo terminar. O relatório técnico é gerado por `scripts/build_project_report.py` a partir dos dados reais da matriz.
+
+| Ensaio | Pergunta e estímulo | Evidência exigida |
+| --- | --- | --- |
+| L1: `latency-nominal.json` | Qual a latência com 1.000 publicações/s e quatro subscribers? | p95 ≤ 10 ms, p99 ≤ 25 ms, cobertura ≥ 99% e descartes do gerador ≤ 0,1%. |
+| L2: `latency-fanout.json` | A condição de 3.000 publicações/s e oito subscribers mantém os critérios? | Os mesmos limites; erros, perdas e descartes apresentados junto da latência. |
+| A1: `availability-failover.json` | Os tópicos de B2 voltam a entregar enquanto ele está desligado? | Queda em 5 s e retorno em 14 s; todos os tópicos afetados e destinatários recuperam antes do retorno. |
+| A2: `availability-single-survivor.json` | B3 atende após a queda de B1 e B2? | Quedas em 5 s, retornos em 14/15 s; recuperação dos tópicos dos dois originais antes de qualquer retorno. |
+| R1: `recovery-full-restart.json` | O catálogo e o atendimento voltam com clientes vivos após parada total? | Queda dos três em 5 s, retornos em 11/12/13 s, mesmos LogicalIDs entregando a todos. |
+
+Os limites são critérios experimentais locais, declarados antes da medição, e não um SLA universal. Recuperação exige duas janelas consecutivas de 1 s com pelo menos 80% do alvo em **cada tópico e cada subscriber**. Os tópicos não afetados precisam manter esse limite nas janelas inteiras entre queda e primeiro retorno. O tempo até a confirmação inclui alinhamento e duas janelas; não é o instante exato da primeira entrega nem o prazo de failover configurado.
+
+Execute toda a matriz, com as seis portas livres e um diretório de saída novo:
+
+```bash
+python3 scripts/validate_requirements.py --out results/validacao-01 --repeats 3
+```
+
+O comando compila, executa a suíte com detector de corridas, `go vet` e os testes Python da análise, e roda os cinco cenários sequencialmente, em ordem variada, três vezes cada. `acceptance.json` detalha a aprovação por critério; `acceptance.csv` reúne os números; `tests.log` conserva as assertivas funcionais. `matrix.json` registra fontes, binários, parâmetros e critérios. Um critério reprovado é registrado sem apagar os dados; `complete` no runner só indica conclusão do roteiro.
+
+Para executar apenas um ensaio, compile antes:
+
+```bash
+go build -o bin/ ./cmd/...
+python3 scripts/run_scenario.py --config scenarios/availability-single-survivor.json --out results/sobrevivente-01
+```
+
+### Testes funcionais complementares
+
+```bash
+go test -race -count=1 -v ./server ./server/buffer \
+  -run 'TestAvailabilitySingleSurvivor|TestBestEffort|TestPersistentThreeBrokerRecovery|TestClientFailoverAndAutomaticFailback'
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+- `TestAvailabilitySingleSurvivorServesAllOriginalTopics`: interrompe dois brokers, confere rotas no sobrevivente e entrega nos três tópicos originais com os mesmos clientes; também cria e usa um tópico sem maioria.
+- `TestBestEffortControlledPacketLossDoesNotReplayAfterRecovery`: um relay UDP exclusivo do teste descarta dez de quarenta publicações; todos os envios locais têm sucesso e exatamente trinta chegam. Após sincronizar metadata, uma mensagem nova chega sem replay observado em 200 ms. Os 25% são **perda injetada**, não uma taxa natural medida do sistema.
+- `TestBestEffortSlowSubscriberRetainsNewestMessagesAfterOverflow`: insere 67 mensagens sem consumo numa fila de capacidade 50; verifica descarte das 17 mais antigas e ordem das 50 restantes.
+- `TestPersistentThreeBrokerRecoveryWithLiveClients`: verifica identidades, origens, novas gerações, inscrições e tombstones após reinício com discos preservados.
+- `TestClientFailoverAndAutomaticFailback`: verifica entrega antes da queda, no substituto e após retorno ao original, inclusive remapeamento de ID local.
+
+Os testes Python impedem que tráfego saudável ou entrega a apenas um destinatário seja confundido com recuperação de todos; também rejeitam divergência entre CSV e resumo. Timeouts dos testes funcionais limitam a espera, mas não são evidência de baixa latência. Essa propriedade é medida nos cenários L1/L2. "Baixa confiabilidade" significa entrega best effort sem ACK, retransmissão ou replay de payloads; não significa que perder mais mensagens seja melhor.
+
 ## Preparação
 
 Compile os três comandos:

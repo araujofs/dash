@@ -1,0 +1,6 @@
+{
+  "duration": "20s", "warmup": "2s", "drain": "2s",
+  "rate": 1000, "publishers": 4, "subscribers": 4, "topics": 6,
+  "payload_bytes": 256, "queue": 64, "sample_interval": "500ms",
+  "events": []
+}

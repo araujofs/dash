@@ -2,6 +2,31 @@
 
 A infraestrutura reúne carga controlada, falhas programadas, arquivos brutos, recursos por processo e geração de figuras. O objetivo é produzir experimentos reproduzíveis dos três brokers locais. O gerador mede o caminho completo pela API pública do cliente, incluindo roteamento, UDP e fanout; não é uma medição isolada do código interno do broker.
 
+## Matriz de evidências para o relatório técnico
+
+Além dos exemplos `baseline` e `failover`, o projeto oferece cinco condições de validação: `latency-nominal`, `latency-fanout`, `availability-failover`, `availability-single-survivor` e `recovery-full-restart`. Os parâmetros e critérios estão em [CASOS_DE_TESTE.md](CASOS_DE_TESTE.md#validação-orientada-aos-objetivos-do-projeto).
+
+```bash
+python3 scripts/validate_requirements.py --out results/validacao-01 --repeats 3
+python3 scripts/analyze_requirements.py results/validacao-01
+```
+
+O manifesto é criado antes da carga e registra p95 ≤ 10 ms, p99 ≤ 25 ms, cobertura nominal ≥ 99%, descartes nominais ≤ 0,1% e recuperação por tópico/destinatário em duas janelas de 1 s a ≥ 80% do alvo. São critérios locais do experimento. O analisador recalcula identidades e contagens a partir dos CSVs, rejeita execuções incompletas e registra cada assertiva em `acceptance.json`. Critérios reprovados permanecem visíveis; concluir o roteiro não significa aprovação.
+
+**Cobertura de entrega** é `unique_successful_deliveries / (offered * subscribers)`. Diferentemente de `loss_percent`, inclui o efeito de erros de publicação e oportunidades descartadas pelo gerador. Não é uma medição de uptime mensal. Durante falhas, as janelas são avaliadas separadamente para cada tópico e cada subscriber; o tempo informado vai do último kill efetivo até o fim da primeira sequência estável de duas janelas, incluindo alinhamento. Na parada total, a confirmação é contada após o último start. O agrupamento pelo broker original usa `ready.json` e não identifica diretamente qual processo transmitiu cada entrega.
+
+Para gerar o relatório técnico com texto preto e gráficos coloridos derivados da matriz:
+
+```bash
+python3 -m venv /tmp/dash-report
+/tmp/dash-report/bin/python -m pip install -r scripts/requirements-report.txt
+/tmp/dash-report/bin/python scripts/build_project_report.py \
+  --evidence results/validacao-01 \
+  --output output/pdf/relatorio_dash_arquitetura_desempenho.pdf
+```
+
+O gerador requer a matriz completa e os testes funcionais aprovados, mas não oculta critérios experimentais reprovados. Conserva figuras PNG/SVG em `report-figures/` no diretório da matriz. Utiliza fontes DejaVu em `/usr/share/fonts/TTF`; em outro sistema, ajuste os caminhos no gerador. O PDF deve ser renderizado e inspecionado após mudanças de conteúdo ou fontes.
+
 ## Executar um experimento completo
 
 Requisitos: Go compatível com `go.mod`, Python 3.9+ para o runner e Linux com `/proc` para CPU/RSS. O programa de carga Go pode ser usado diretamente sem Python. Para as figuras, use Python compatível com a versão instalada do Matplotlib.
